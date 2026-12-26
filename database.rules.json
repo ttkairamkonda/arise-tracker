@@ -1,9 +1,44 @@
 {
   "rules": {
-    "users": {
+    ".read": false,
+    ".write": false,
+    "config": {
+      ".read": "auth != null",
+      ".write": "auth != null && auth.uid === 'PASTE_YOUR_UID'"
+    },
+    "access": {
+      ".read": "auth != null && auth.uid === 'PASTE_YOUR_UID'",
       "$uid": {
         ".read": "auth != null && auth.uid === $uid",
-        ".write": "auth != null && auth.uid === $uid"
+        ".write": "(auth != null && auth.uid === 'PASTE_YOUR_UID') || (auth != null && auth.uid === $uid && !data.exists() && newData.exists())",
+        ".validate": "newData.hasChildren(['email', 'status', 'at'])",
+        "email": {
+          ".validate": "auth.uid === 'PASTE_YOUR_UID' || newData.val() === auth.token.email"
+        },
+        "name": {
+          ".validate": "newData.isString() && newData.val().length <= 60"
+        },
+        "note": {
+          ".validate": "newData.isString() && newData.val().length <= 300"
+        },
+        "at": {
+          ".validate": "newData.isNumber()"
+        },
+        "status": {
+          ".validate": "auth.uid === 'PASTE_YOUR_UID' || newData.val() === 'pending'"
+        },
+        "cloud": {
+          ".validate": "auth.uid === 'PASTE_YOUR_UID' && newData.isBoolean()"
+        },
+        "$other": {
+          ".validate": false
+        }
+      }
+    },
+    "users": {
+      "$uid": {
+        ".read": "auth != null && auth.uid === $uid && (auth.uid === 'PASTE_YOUR_UID' || (root.child('access').child(auth.uid).child('status').val() === 'approved' && root.child('access').child(auth.uid).child('cloud').val() === true))",
+        ".write": "auth != null && auth.uid === $uid && (auth.uid === 'PASTE_YOUR_UID' || (root.child('access').child(auth.uid).child('status').val() === 'approved' && root.child('access').child(auth.uid).child('cloud').val() === true))"
       }
     }
   }

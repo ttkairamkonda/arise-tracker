@@ -1,199 +1,267 @@
-/* ARISE screens, saving, sync and AI coach. Game rules live in core.js. */
+/* ARISE screens, saving, sign-in and AI. Game rules live in core.js. */
 'use strict';
 (() => {
-const C = window.Core, $ = q => document.querySelector(q);
+const C = window.Core, I = window.ICONS, $ = q => document.querySelector(q);
 const esc = v => String(v == null ? '' : v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const ic = (n, cls) => `<svg class="ic ${cls || ''}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${I[n] || I.life}</svg>`;
 const KEY = 'arise_v4', DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 const store = { get: k => { try { return localStorage.getItem(k); } catch (e) { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); return true; } catch (e) { return false; } }, del: k => { try { localStorage.removeItem(k); } catch (e) {} } };
 const long = (k, o) => C.parse(k).toLocaleDateString('en-US', o || { weekday: 'long', month: 'long', day: 'numeric' });
-const hrs = m => m >= 60 ? `${(m / 60).toFixed(m % 60 ? 1 : 0)} h` : `${Math.round(m)} min`;
+const hrs = m => m >= 60 ? `${+(m / 60).toFixed(1)} h` : `${Math.round(m)} min`;
 const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
-const now = () => Date.now();
+const now = () => Date.now(), calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 /* ---------- state ---------- */
-let today = C.key(new Date()), migrated = null;
-let S = (() => {
-  const raw = store.get(KEY);
-  if (raw) { try { return C.normalise(JSON.parse(raw)); } catch (e) { store.set(KEY + '_damaged', raw); } }
-  const old = store.get('arise_v3');
-  if (old) { try { const o = JSON.parse(old); if (o.totalXP || (o.journal || []).length || (o.dailyQuests || []).length) { migrated = o; return C.migrate(o, today); } } catch (e) {} }
-  return C.fresh();
-})();
-const ui = { tab: 'today', day: today, jday: today, cal: today.slice(0, 7), week: null, find: '', coach: null, busy: false, err: '', review: '' };
-
+let today = C.key(new Date());
 const planFile = window.ARISE_PLAN ? JSON.stringify(window.ARISE_PLAN) : '';
-if (planFile && planFile !== S.plan.json) S.plan = { json: planFile, u: now() };
+const OLD_REWARDS = { E: 'Favorite meal', D: 'A trip, solo or with friends', C: 'The watch', B: 'Something you have wanted for months', A: 'The motorbike', S: 'The international trip' };
+const load = key => {
+  const raw = store.get(key); let s = null;
+  if (raw) { try { s = C.normalise(JSON.parse(raw)); } catch (e) { store.set(key + '_damaged', raw); } }
+  if (!s && key === KEY) { try { const o = JSON.parse(store.get('arise_v3') || 'null'); if (o && (o.totalXP || (o.journal || []).length || (o.dailyQuests || []).length)) { s = C.migrate(o, today); s.profile.setup = true; } } catch (e) {} }
+  s = s || C.fresh();
+  if (s.profile.setup && !s.profile.ui) { s.rewards = Object.assign({}, OLD_REWARDS, s.rewards); s.profile.ui = 5; s.profile.tour = 'new'; }   // people from the first version keep their own rewards
+  if (planFile && planFile !== s.plan.json) s.plan = { json: planFile, u: now() };
+  return s;
+};
+let S = load(KEY);
+const ui = { tab: 'today', day: today, jday: today, cal: '', week: null, find: '', coach: null, busy: false, err: '', review: '', open: {}, set: { step: 0, picks: [], min: 30, pace: 'normal', name: '' }, fr: { list: [], asks: [], err: '', at: 0 } };
 
 let saveT;
-const persist = () => { clearTimeout(saveT); if (!store.set(KEY, JSON.stringify(S))) toast('This browser refused to save. Export a backup from Settings.'); };
-const touch = (...paths) => {         // paths like 'quests/abc' or 'profile'
-  paths.forEach(p => { const [a, b] = p.split('/'), r = b ? S[a][b] : S[a]; if (r) r.u = now(); Cloud.queue(p); });
-  clearTimeout(saveT); saveT = setTimeout(persist, 150);
-};
+const persist = () => { clearTimeout(saveT); if (gateOpen() && !store.set(KEY, JSON.stringify(S))) toast('This browser refused to save. Export a backup.'); };
+const touch = (...paths) => { paths.forEach(p => { const [a, b] = p.split('/'), r = b ? S[a][b] : S[a]; if (r) r.u = now(); Cloud.queue(p); }); Drive.queue(); Friends.queue(); clearTimeout(saveT); saveT = setTimeout(persist, 150); };
 addEventListener('pagehide', persist);
-addEventListener('storage', e => { if (e.key !== KEY || !e.newValue) return; try { S = C.merge(S, JSON.parse(e.newValue)); if (!typing() && !dlg.open) render(); } catch (x) {} });   // two open tabs stay in step
-document.addEventListener('visibilitychange', () => { if (document.hidden) { persist(); Cloud.flush(); } else rollover(); });
+addEventListener('storage', e => { if (e.key !== KEY || !e.newValue) return; try { S = C.merge(S, JSON.parse(e.newValue)); if (!typing() && !dlg.open) render(); } catch (x) {} });
+document.addEventListener('visibilitychange', () => { if (document.hidden) { persist(); Cloud.flush(); Drive.now(); } else rollover(); });
+const typing = () => { const a = document.activeElement; return !!a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName); };
 const rollover = () => { const k = C.key(new Date()); if (k === today) return; if (ui.day === today) ui.day = k; if (ui.jday === today && !typing()) ui.jday = k; today = k; if (!typing()) render(); };
 setInterval(rollover, 30000);
-const typing = () => { const a = document.activeElement; return !!a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName); };
 
-let toastT; const toast = m => { const t = $('#toast'); t.textContent = m; t.classList.add('on'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('on'), 2600); };
+/* ---------- drawing: update what changed and keep the rest, so things can move smoothly ---------- */
+const sync = (a, b) => {
+  const keyed = {}; [...a.children].forEach(n => { if (n.dataset && n.dataset.k) keyed[n.dataset.k] = n; });
+  let at = a.firstChild;
+  [...b.childNodes].forEach(n => {
+    const k = n.dataset && n.dataset.k; let m = k ? keyed[k] : at && !(at.dataset && at.dataset.k) && at.nodeName === n.nodeName ? at : null;
+    if (m && m.nodeName !== n.nodeName) m = null;
+    if (!m) { a.insertBefore(n, at); return; }
+    if (m === at) at = at.nextSibling; else a.insertBefore(m, at);
+    if (n.nodeType === 3) { if (m.nodeValue !== n.nodeValue) m.nodeValue = n.nodeValue; return; }
+    if (n.nodeType !== 1) return;
+    [...m.attributes].forEach(t => { if (!n.hasAttribute(t.name) && !(t.name === 'open' && m.nodeName === 'DETAILS')) m.removeAttribute(t.name); });
+    [...n.attributes].forEach(t => { if (m.getAttribute(t.name) !== t.value) m.setAttribute(t.name, t.value); });
+    if (/^(INPUT|TEXTAREA|SELECT)$/.test(m.nodeName)) { if (m !== document.activeElement) { if (m.nodeName === 'SELECT') m.innerHTML = n.innerHTML; m.value = n.value; m.checked = n.checked; } } else sync(m, n);
+  });
+  while (at) { const x = at.nextSibling; at.remove(); at = x; }
+};
+const draw = (el, html) => { const t = document.createElement('div'); t.innerHTML = html; sync(el, t); };
 
-/* Run a change that can earn XP, then announce whatever it unlocked. */
+let toastT; const toast = m => { const t = $('#toast'); t.textContent = m; t.classList.add('on'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('on'), 2400); };
+const buzz = p => { try { navigator.vibrate && navigator.vibrate(p); } catch (e) {} };
+let spot = null;                                  // where the last tap was, so rewards fly from there
+const fly = (text, big) => {
+  if (calm || !spot) return; const { x, y } = spot, add = (cls, t) => { const n = document.createElement('i'); n.className = cls; n.textContent = t || ''; n.style.left = x + 'px'; n.style.top = y + 'px'; document.body.append(n); return n; };
+  if (text) { const n = add('flyxp', text); n.animate([{ transform: 'translate(-50%,-50%) scale(.6)', opacity: 0 }, { transform: 'translate(-50%,-130%) scale(1.15)', opacity: 1, offset: .25 }, { transform: 'translate(-50%,-330%) scale(1)', opacity: 0 }], { duration: 950, easing: 'cubic-bezier(.2,.8,.3,1)' }).onfinish = () => n.remove(); }
+  const c = big ? 34 : 10; for (let i = 0; i < c; i++) { const n = add('spark'), a = i / c * 6.283 + Math.random() * .5, d = (big ? 150 : 46) * (.5 + Math.random() * .7); n.style.background = ['var(--glow)', 'var(--glow2)', 'var(--gold)'][i % 3]; n.animate([{ transform: 'translate(-50%,-50%) scale(1)', opacity: 1 }, { transform: `translate(calc(-50% + ${Math.cos(a) * d}px),calc(-50% + ${Math.sin(a) * d}px)) scale(0)`, opacity: 0 }], { duration: big ? 1000 : 550, easing: 'cubic-bezier(.1,.8,.3,1)' }).onfinish = () => n.remove(); }
+};
+
 const change = (fn, ...days) => {
-  const before = C.rankIdx(C.totalXP(S)), lvl = C.level(C.totalXP(S)).n, was = C.status(S, ui.day, today);
-  const say = fn(); 
+  const xp0 = C.totalXP(S), star0 = C.star(xp0), before = C.rankIdx(xp0), lvl = C.level(xp0).n, was = C.status(S, ui.day, today);
+  const say = fn();
   days.filter(k => k && k <= today).forEach(k => { const d = S.days[k] = S.days[k] || { done: {} }; d.met = C.board(S, k).status; touch('days/' + k); });
   const fresh = C.earned(S, today).filter(id => !S.ach[id]); fresh.forEach(id => { S.ach[id] = { on: today }; touch('ach/' + id); });
-  const xp = C.totalXP(S), r = C.rankIdx(xp), l = C.level(xp).n; render();
-  if (r > before) return rankUp(r);
-  if (fresh.length) return toast('Achievement: ' + C.ACH.find(a => a[0] === fresh[0])[1]);
+  const xp = C.totalXP(S), r = C.rankIdx(xp), l = C.level(xp).n, cleared = was !== 'clear' && C.status(S, ui.day, today) === 'clear'; render();
+  if (xp > xp0) { fly('+' + (xp - xp0), cleared); buzz(cleared ? [20, 40, 60] : 15); }
+  if (r > before) return setTimeout(() => rankUp(r), 500);
+  if (C.star(xp) > star0) return setTimeout(() => starUp(C.star(xp)), 500);
+  if (cleared) return toast('Day cleared');
   if (l > lvl) return toast(`Level ${l}`);
-  if (was !== 'clear' && C.status(S, ui.day, today) === 'clear') return toast('Gate cleared. The rest is a bonus.');
-  if (typeof say === 'string') toast(say);
+  if (fresh.length) return toast(C.ACH.find(a => a[0] === fresh[0])[1]);
+  if (typeof say === 'string' && say) toast(say);
 };
 const reward = i => S.rewards[C.RANKS[i].rank] || C.RANKS[i].reward;
-const rankUp = i => open(`<div class="rankup"><h2>Rank up</h2><div class="rank">${C.RANKS[i].rank}</div><h3>${esc(C.RANKS[i].title)}</h3><p>Your reward: ${esc(reward(i))}</p><div class="foot" style="justify-content:center"><button class="btn go" data-a="close">Claim it</button></div></div>`);
+const RC = ['#8d9bb8', '#3ddc97', '#5aa9ff', '#a98bff', '#ffc04d', '#ff6b6b'];
+const rankUp = i => open(`<div class="mid"><p class="soft">Rank up</p><div class="bigrank" style="--c:${RC[i]}">${C.RANKS[i].rank}</div><h2>${esc(C.RANKS[i].title)}</h2><p class="prize">${ic('gift')} ${esc(reward(i))}</p><button class="btn go wide" data-a="close">Arise</button></div>`);
 
-/* ---------- dialog ---------- */
+const starUp = n => open(`<div class="mid"><p class="soft">Beyond S</p><div class="bigrank" style="--c:var(--gold)">S${n}</div><h2>Star ${n}</h2><p class="soft">${Math.round(C.hours(S).reduce((t, h) => t + h.h, 0))} hours put into your own life. What comes next?</p><button class="btn go wide" data-a="prize" data-v="S${n}">Choose this star's reward</button></div>`);
+
+/* ---------- sheets ---------- */
 const dlg = $('#dlg');
-const open = html => { dlg.innerHTML = html; if (!dlg.open) dlg.showModal(); };
+const open = html => { dlg.innerHTML = `<button class="x" data-a="close" aria-label="Close">×</button>${html}`; if (!dlg.open) dlg.showModal(); dlg.scrollTop = 0; };
 const close = () => { if (dlg.open) dlg.close(); };
+dlg.addEventListener('click', e => { if (e.target === dlg) { const r = dlg.getBoundingClientRect(); if (e.clientY < r.top || e.clientY > r.bottom || e.clientX < r.left || e.clientX > r.right) close(); } });
 let onSubmit = null;
-const form = (title, body, submit, extra, label) => { onSubmit = submit; open(`<form class="f" novalidate><h2>${title}</h2>${body}<p class="err" id="ferr"></p><div class="foot"><button class="btn go">${label || 'Save'}</button><button type="button" class="btn" data-a="close">Cancel</button>${extra || ''}</div></form>`); };
+const form = (title, body, submit, extra, label) => { onSubmit = submit; open(`<form class="f" novalidate><h2>${title}</h2>${body}<p class="err" id="ferr"></p><div class="foot"><button class="btn go">${label || 'Save'}</button>${extra || ''}</div></form>`); };
 dlg.addEventListener('submit', e => { e.preventDefault(); const bad = onSubmit && onSubmit(new FormData(e.target)); if (typeof bad === 'string') $('#ferr').textContent = bad; });
 const sure = (msg, label, fn) => { onSubmit = () => { close(); fn(); }; open(`<form class="f"><h2>${esc(msg)}</h2><div class="foot"><button class="btn go">${label}</button><button type="button" class="btn" data-a="close">Cancel</button></div></form>`); };
 
-/* ---------- shared pieces ---------- */
+/* ---------- frame ---------- */
 const c = t => `style="--c:var(--${C.TRACKS[t] ? t : 'life'})"`;
-const when = q => q.times ? `${plural(q.times, 'time')} a week` : q.days.length === 7 ? 'every day' : q.days.map(d => DAYS[d]).join(', ');
-const top = () => {
-  const xp = C.totalXP(S), l = C.level(xp), r = C.RANKS[C.rankIdx(xp)], st = C.streak(S, today);
-  $('#top').innerHTML = `<div class="rank" title="Rank ${r.rank}">${r.rank}</div><div class="who"><b>${esc(S.profile.name || 'Hunter')}</b> <span class="soft">${esc(r.title)}</span><div class="bar" role="img" aria-label="${l.into} of ${l.need} XP to level ${l.n + 1}"><i style="width:${l.into / l.need * 100}%"></i></div><span class="small soft">Level ${l.n}, ${l.need - l.into} XP to go</span></div><div class="top-right"><div class="num">${st.run} day streak</div><button class="link" data-a="settings">Settings</button></div>`;
-  $('#nav').innerHTML = `<div>${[['today', 'Today'], ['goals', 'Goals'], ['marathon', 'Marathon'], ['journal', 'Journal'], ['progress', 'Progress']].map(([k, t]) => `<button data-a="tab" data-v="${k}" ${ui.tab === k ? 'aria-current="page"' : ''}>${t}</button>`).join('')}</div>`;
+const when = q => q.times ? `${q.times}× a week` : q.days.length === 7 ? 'every day' : q.days.join() === '0,1,2,3,4' ? 'weekdays' : q.days.map(d => DAYS[d]).join(', ');
+const hasRun = () => !!(S.plan.json || S.marathon.start);
+const tabs = () => [['today', 'Quests'], ['goals', 'Goals'], ['journal', 'Journal'], ...(Cloud.hosted ? [['friends', 'Friends']] : []), ['rewards', 'Rewards']];
+const gateOpen = () => Cloud.gate === 'in';
+let shown = '';
+const render = () => {
+  const inside = gateOpen() && S.profile.setup, view = !gateOpen() ? 'gate-' + Cloud.gate : !S.profile.setup || ui.redo ? 'setup' + ui.set.step : ui.tab;
+  document.body.classList.toggle('out', !inside || !!ui.redo);
+  if (inside && !ui.redo) {
+    const xp = C.totalXP(S), l = C.level(xp), ri = C.rankIdx(xp), st = C.streak(S, today);
+    draw($('#top'), `<button class="rank" data-a="tab" data-v="rewards" style="--c:${RC[ri]}" aria-label="Rank ${C.RANKS[ri].rank}, see rewards">${C.RANKS[ri].rank}${C.star(xp) ? `<sup>${C.star(xp)}</sup>` : ''}</button><div class="who"><div class="row between"><b>${esc(S.profile.name || 'Hunter')}</b><span class="soft num">Lv ${l.n}</span></div><div class="bar" role="img" aria-label="${l.into} of ${l.need} XP to level ${l.n + 1}"><i style="width:${l.into / l.need * 100}%"></i></div></div><button class="pill ${st.run ? 'hot' : ''}" data-a="streak" aria-label="${st.run} day streak">${ic('flame')}<b>${st.run}</b></button>${Drive.show() ? `<button class="icon ${Drive.busy ? 'busy' : 'warn'}" data-a="save" aria-label="Save to my Google Drive">${ic('up')}</button>` : ''}<button class="icon" data-a="settings" aria-label="Settings">${ic('gear')}${Cloud.waiting ? '<i class="dot"></i>' : ''}</button>`);
+    const ts = tabs(), n = Math.max(0, ts.findIndex(t => t[0] === (ui.tab === 'marathon' ? 'goals' : ui.tab)));
+    draw($('#nav'), `<div class="dock" style="--n:${ts.length};--i:${n}"><i class="glider"></i>${ts.map(([k, t]) => `<button data-a="tab" data-v="${k}" ${ui.tab === k || k === 'goals' && ui.tab === 'marathon' ? 'aria-current="page"' : ''}>${ic(k)}<span>${t}</span>${k === 'friends' && ui.fr.asks.length ? '<i class="dot"></i>' : ''}</button>`).join('')}</div>`);
+  }
+  const el = $('#view'), html = !gateOpen() ? G[Cloud.gate]() : view.startsWith('setup') ? setup() : V[ui.tab]();
+  if (view !== shown) { el.innerHTML = html; shown = view; if (!calm) el.animate([{ opacity: 0, transform: 'translateY(10px)' }, { opacity: 1, transform: 'none' }], { duration: 260, easing: 'ease-out' }); scrollTo(0, 0); } else draw(el, html);
 };
-const render = () => { top(); const y = scrollY; $('#view').innerHTML = S.profile.setup ? V[ui.tab]() : V.welcome(); scrollTo(0, y); };
 
-/* ---------- screens ---------- */
+/* ---------- before you are in ---------- */
+const G = {
+  boot: () => '<div class="gatepage"><h1 class="logo">ARISE</h1><div class="spin" role="status" aria-label="Loading"></div></div>',
+  landing: () => `<div class="gatepage"><h1 class="logo">ARISE</h1><p class="lead">Turn your goals into daily quests.</p>
+    <div class="quest demo ${ui.demo ? 'done' : ''}" style="--c:var(--glow)"><button class="hit" data-a="demo" aria-pressed="${!!ui.demo}"><span class="orb">${ic(ui.demo ? 'check' : 'star')}</span><span class="t"><b>${ui.demo ? 'That is the whole idea' : 'Tap this quest'}</b><small>${ui.demo ? 'Small wins, every day' : '2 seconds'}</small></span><span class="xp">+10</span></button></div>
+    <button class="btn go wide" data-a="signin" data-v="new" ${ui.wait ? 'disabled' : ''}>${ui.wait ? 'Opening Google' : 'Sign up with Google'}</button><button class="btn wide" data-a="signin" ${ui.wait ? 'disabled' : ''}>Sign in</button><p class="soft small">New here? Your request is approved by hand first.</p></div>`,
+  drive: () => `<div class="gatepage"><div class="pulse">${ic('up')}</div><h1>Keep your progress</h1><p class="soft">Save it in your own Google Drive, in a private folder only this app can open. New phone or cleared browser? Sign in and it comes back.</p><button class="btn go wide" data-a="save" ${Drive.busy ? 'disabled' : ''}>${Drive.busy ? 'Connecting' : 'Connect my Google Drive'}</button><p class="soft small">Tick the Google Drive box when Google asks.</p><button class="link" data-a="skipdrive">Not now</button></div>`,
+  request: () => `<form class="gatepage f" id="ask"><h1>Almost in</h1><p class="soft">${esc(Cloud.user && Cloud.user.email)} is new here. Say hello and you will be approved.</p><label for="q1">Your name</label><input id="q1" name="name" maxlength="60" required value="${esc(Cloud.user && Cloud.user.displayName)}"><label for="q2">How do we know each other, and what is your goal?</label><textarea id="q2" name="note" rows="3" maxlength="300"></textarea><p class="err" id="aerr"></p><button class="btn go wide">Send request</button><button type="button" class="link" data-a="signout">Use another account</button></form>`,
+  pending: () => `<div class="gatepage"><div class="pulse">${ic('lock')}</div><h1>Request sent</h1><p class="soft">This opens by itself once you are approved. You can close it and come back.</p><button class="link" data-a="signout">Sign out</button></div>`,
+  denied: () => `<div class="gatepage"><div class="pulse off">${ic('lock')}</div><h1>No access</h1><p class="soft">${esc(Cloud.user && Cloud.user.email)} is not approved for this app.</p>${S.profile.setup ? '<button class="btn" data-a="export">Download my data</button>' : ''}<button class="link" data-a="signout">Use another account</button></div>`,
+  closed: () => `<div class="gatepage"><div class="pulse off">${ic('lock')}</div><h1>Not open yet</h1><p class="soft">The owner has not finished setting up invites. Try again later.</p><button class="link" data-a="signout">Sign out</button></div>`,
+  offline: () => `<div class="gatepage"><h1>No connection</h1><p class="soft">Sign-in needs the internet.</p><button class="btn go" data-a="retry">Try again</button></div>`
+};
+
+/* ---------- personal setup ---------- */
+const picked = t => ui.set.picks.findIndex(p => p.track === t);
+const draft = () => C.buildPlan(ui.set.picks, ui.set.min, ui.set.pace, today, now());
+const setup = () => {
+  const u = ui.set, n = u.picks.length, chips = (name, list, val) => `<div class="chips">${list.map(([v, t]) => `<button type="button" class="chip" data-a="opt" data-v="${name}" data-n="${v}" aria-pressed="${String(val) === String(v)}">${t}</button>`).join('')}</div>`;
+  const tile = (t, title) => `<button type="button" class="tile" ${c(t === 'own' ? 'life' : t)} data-a="pick" data-v="${t}" aria-pressed="${picked(t) >= 0}">${ic(t === 'own' ? 'life' : t)}<b>${title}</b></button>`;
+  const body = [
+    () => `<h1>What matters to you now?</h1><p class="soft">Pick what you want to push. The rest shows up as small side quests.</p><div class="tiles">${C.INTERESTS.map(i => tile(i.track, i.title)).join('')}${tile('own', 'My own')}</div>`,
+    () => `<h1>What exactly do you want?</h1><p class="soft">Your words become the goal. Leave one empty and the choice above it is used.</p><div class="wants">${u.picks.map((p, i) => { const it = C.INTERESTS.find(x => x.track === p.track), t = it ? p.track : 'life'; return `<div class="want f" data-k="${p.track}" ${c(t)}><h2>${ic(t)}${it ? it.title : 'My own'}</h2>${it && it.options.length > 1 ? `<div class="chips">${it.options.map((o, m) => `<button type="button" class="chip" data-a="which" data-v="${i}" data-n="${m}" aria-pressed="${p.option === m}">${esc(o.name)}</button>`).join('')}</div>` : ''}<input id="w-${p.track}" data-w="${i}" maxlength="80" aria-label="${it ? it.title : 'My own goal'}, in your words" value="${esc(p.words)}" placeholder="${esc(it ? it.example : 'Learn chess')}"></div>`; }).join('')}</div>`,
+    () => `<h1>On a normal day</h1><h2>Free time for this</h2>${chips('min', [[15, '15 min'], [30, '30 min'], [60, '1 hour'], [90, '1.5 h'], [120, '2 h']], u.min)}<h2>Pace</h2>${chips('pace', [['easy', 'Gentle'], ['normal', 'Steady'], ['push', 'Push me']], u.pace)}${ui.redo ? '' : `<div class="f"><label for="nm">Your name</label><input id="nm" maxlength="30" autocomplete="given-name" value="${esc(u.name)}"></div>`}`,
+    () => { const p = u.plan, qs = Object.values(p.quests); return `<h1>Your week</h1><p class="soft">${n > 3 ? 'Goals take turns, so no day is too full. ' : ''}Switch off what does not fit.</p><div class="list grid2">${qs.map(q => `<div class="quest ${q.off ? 'off' : ''}" data-k="${q.id}" ${c(p.goals[q.goalId].track)}><button type="button" class="hit" data-a="drop" data-v="${q.id}" aria-pressed="${!q.off}"><span class="orb">${ic(p.goals[q.goalId].track)}</span><span class="t"><b>${esc(q.name)}</b><small>${q.min} min, ${when(q)}</small></span><span class="sw"></span></button></div>`).join('')}</div><button type="button" class="link" data-a="aiplan" ${ui.busy ? 'disabled' : ''}>${ic('life')} ${ui.busy ? 'Reading your goals' : 'Fit these closer to my words with AI'}</button>${ui.err ? `<p class="err">${esc(ui.err)}</p>` : ''}`; }
+  ][u.step]();
+  const ok = u.step === 0 ? n : u.step === 1 ? wordsOk() : u.step === 3 ? !ui.busy && Object.values(u.plan.quests).some(q => !q.off) : true;
+  return `<div class="setup"><div class="steps" role="img" aria-label="Step ${u.step + 1} of 4">${[0, 1, 2, 3].map(i => `<i class="${i <= u.step ? 'on' : ''}"></i>`).join('')}</div>${body}<div class="foot stick">${u.step || ui.redo ? `<button type="button" class="btn" data-a="back">Back</button>` : ''}<button type="button" class="btn go" id="next" data-a="next" ${ok ? '' : 'disabled'}>${u.step === 3 ? ui.redo ? 'Add these' : 'Begin' : u.step === 0 && n ? `Next, ${plural(n, 'goal')}` : 'Next'}</button></div></div>`;
+};
+const wordsOk = () => ui.set.picks.every(p => p.track !== 'own' || (p.words || '').trim());
+const aiPlan = async () => {
+  if (!AI.key()) return aikey(); const u = ui.set, gs = Object.values(u.plan.goals); ui.busy = true; ui.err = ''; render();
+  try {
+    const raw = await AI.ask(`Make daily quests for one person's goals. Goals, in their words:\n${gs.map((g, i) => `${i}. ${g.name} (${C.TRACKS[g.track]}${g.why ? ', ' + g.why : ''})`).join('\n')}\nThey have ${u.min} minutes on a normal day for ALL goals together. Pace: ${u.pace}.\nRules: 1 or 2 quests per goal, each one concrete action with a visible finish, 5 to 45 minutes, spread over the week so no day is over the limit. Give each a tiny version for bad days. 3 milestones per goal, first one reachable in two weeks. No diets, calorie or weight targets, fasting, medical or investment advice. Plain words.\nReply with JSON only: {"goals":[{"i":0,"missions":[{"name":"","minutes":20,"effort":"light|steady|hard","days":[0,2,4],"minimum":"","minimumMinutes":5,"physical":false}],"milestones":[""]}]}\ndays: 0 is Monday.`, true);
+    const tmp = C.fresh(); tmp.profile.capWeek = tmp.profile.capEnd = u.min; let n = 0;
+    (Array.isArray(raw.goals) ? raw.goals : []).forEach(x => { const g = gs[x && x.i]; if (!g || tmp.goals[g.id]) return; const v = C.vet(x, tmp), qs = v.quests.filter(q => !q.skip); if (!qs.length) return; tmp.goals[g.id] = g; qs.forEach(q => { const id = C.uid() + n++; tmp.quests[id] = { id, goalId: g.id, name: q.name, min: q.min, effort: q.effort, days: q.days, times: q.times, floor: q.floor, floorName: q.floorName, phys: q.phys, from: today, u: now() }; }); if (v.milestones.length) { g.ms = {}; v.milestones.forEach((text, m) => { g.ms['m' + m] = { text, n: m, u: now() }; }); } });
+    if (!n) throw new Error('No usable ideas came back. Try again.');
+    Object.values(u.plan.quests).filter(q => !tmp.goals[q.goalId]).forEach(q => { tmp.quests[q.id] = q; }); u.plan.quests = tmp.quests;
+  } catch (e) { ui.err = e.message; }
+  ui.busy = false; render();
+};
+
+/* ---------- quests ---------- */
 const V = {};
-V.welcome = () => {
-  const next = C.add(C.monday(today), 7);
-  return `<form class="f" id="setup" style="max-width:620px"><h1>Set up your system</h1>
-  <p class="soft" style="margin-top:8px">${migrated ? `Your old progress is here: ${(migrated.totalXP || 0).toLocaleString()} XP and ${plural(Object.keys(S.journal).length, 'journal entry').replace('entrys', 'entries')}. Your rank carries over.` : 'Three answers and your first missions are ready.'}</p>
-  <label for="nm">What should the system call you?</label><input id="nm" name="name" maxlength="30" value="${esc(S.profile.name)}" autocomplete="given-name">
-  <div class="two"><div><label for="cw">Minutes you truly have on a weekday</label><input id="cw" name="capWeek" type="number" inputmode="numeric" min="15" max="600" value="${S.profile.capWeek}"></div><div><label for="ce">And on a weekend day</label><input id="ce" name="capEnd" type="number" inputmode="numeric" min="15" max="600" value="${S.profile.capEnd}"></div></div>
-  <p class="small soft" style="margin-top:6px">Outside work, classes and meals. Missions are kept inside this, so be honest rather than ambitious.</p>
-  <label>Goals to start with</label>${C.STARTERS.map(t => `<label class="chk"><input type="checkbox" name="track" value="${t.track}" checked><span>${C.TRACKS[t.track]}: ${esc(t.name.toLowerCase())}</span></label>`).join('')}
-  <label for="ms">Marathon plan starts on (Monday), optional</label><input id="ms" name="start" type="date"><p class="small soft" style="margin-top:6px">Starting ${long(next, { month: 'long', day: 'numeric' })} puts race day on ${long(C.raceDate(next), { month: 'long', day: 'numeric', year: 'numeric' })}. You can set this later.</p>
-  <p class="err" id="serr"></p><div class="foot row" style="margin-top:18px"><button class="btn go">Start</button>${Cloud.can ? '<button type="button" class="btn" data-a="signin">I already use ARISE, sign in</button>' : ''}</div></form>`;
+const card = o => `<div class="quest ${o.done ? 'done' : ''} ${o.dim ? 'dim' : ''}" data-k="${esc(o.id)}" style="--c:var(--${o.track})"><button class="hit" data-a="${o.a}" data-v="${esc(o.v)}" ${o.off ? 'disabled' : ''} aria-pressed="${!!o.done}"><span class="orb">${ic(o.done ? 'check' : o.icon || o.track)}</span><span class="t"><b>${esc(o.name)}</b><small>${o.sub}</small></span><span class="xp">+${o.xp}</span></button>${o.more ? `<button class="icon" data-a="${o.more}" data-v="${esc(o.v)}" aria-label="${o.moreLabel || 'Options for ' + esc(o.name)}">${ic(o.moreIcon || 'more')}</button>` : ''}${o.under || ''}</div>`;
+const qcard = (x, off) => {
+  const q = x.q, t = (S.goals[q.goalId] || {}).track || 'life', d = x.done, nr = d && !off ? C.nextRound(S, q, ui.day) : null;
+  return card({ id: q.id, v: q.id, a: 'tick', more: 'qmore', track: C.TRACKS[t] ? t : 'life', name: q.name, off, done: d, dim: x.optional, xp: d ? d.x : C.xpFor(x.min, q.effort),
+    sub: d ? `${d.l === 'min' ? 'Tiny version counts' : `${d.m} min`}${d.r ? `, ${plural(d.r, 'extra round')}` : ''}` : x.easy ? `<em>Easier today</em> ${x.min} min` : x.optional ? 'Optional today' : x.n != null ? `<span class="pips">${Array.from({ length: q.times }, (_, i) => `<i class="${i < x.n ? 'on' : ''}"></i>`).join('')}</span>${x.min} min` : `${x.min} min`,
+    under: nr ? `<button class="again" data-a="again" data-v="${q.id}">${ic('again')}<span>${nr.wait ? `First, a little "${esc(nr.wait.name)}"` : `Another ${nr.min} min`}</span>${nr.wait ? '' : `<b>+${nr.xp}</b>`}</button>` : '' });
 };
-
-const gate = (b, st) => {
-  const pct = b.need ? Math.min(1, b.got / b.need) : b.got ? 1 : 0, h = 204 * pct, line = b.need ? 212 - 204 * (b.target / b.need) : 0, clear = st === 'clear';
-  return `<svg class="gate" viewBox="0 0 180 226" role="img" aria-label="${b.got} of ${b.need} done"><defs><clipPath id="arch"><path d="M18 212V90a72 72 0 0 1 144 0v122z"/></clipPath></defs>
-  <path d="M6 220V90a84 84 0 0 1 168 0v130" fill="none" stroke="${clear ? 'var(--xp)' : 'var(--line)'}" stroke-width="6"/><g clip-path="url(#arch)"><rect x="18" y="8" width="144" height="204" fill="var(--deep)"/><rect class="level" x="18" y="${212 - h}" width="144" height="${h}" fill="${clear ? 'var(--xp)' : 'var(--sys)'}"/>${b.need && !clear ? `<line x1="18" x2="162" y1="${line}" y2="${line}" stroke="var(--xp)" stroke-width="2" stroke-dasharray="5 5"/>` : ''}</g>
-  <text x="90" y="128" text-anchor="middle" font-family="Chakra Petch, sans-serif" font-weight="700" font-size="44" fill="${pct > .5 ? 'var(--deep)' : 'var(--text)'}">${b.need ? `${b.got}/${b.need}` : st === 'rest' ? 'Rest' : b.got}</text></svg>`;
-};
-const mission = (x, k, locked) => {
-  const q = x.q, g = S.goals[q.goalId] || {}, d = x.done, xp = C.xpFor(q.min, q.effort), low = Math.max(5, Math.round(xp / 10) * 5);
-  return `<li class="mission ${d ? 'done' : ''} ${x.optional ? 'opt' : ''}" ${c(g.track)}><button class="tick" data-a="tick" data-v="${q.id}" ${locked ? 'disabled' : ''} aria-pressed="${!!d}" aria-label="${esc(q.name)}">${d ? '✓' : ''}</button>
-  <div class="what"><b>${esc(q.name)}</b><span class="small soft"><span class="tag">${C.TRACKS[g.track] || 'Life'}</span>, ${q.min} min${x.n != null ? `, ${x.n} of ${q.times} this week` : ''}${x.optional ? `. ${x.why}` : ''}${d && d.l === 'min' ? '. Minimum version done' : q.floorName && !d ? `. Minimum: ${esc(q.floorName)}` : ''}</span></div>
-  ${!locked && !d && q.min > 5 ? `<button class="mini" data-a="floor" data-v="${q.id}" title="Count the minimum version">Do minimum</button>` : ''}<span class="xp">${d ? d.x : xp} XP${!d && q.min > 5 ? `<span class="small soft" style="display:block;font-weight:500">or ${low}</span>` : ''}</span></li>`;
-};
-const session = (x, locked) => `<li class="mission ${x.done ? 'done' : ''}" style="--c:var(--marathon)"><button class="tick" data-a="run" data-v="${x.r.key}" ${locked ? 'disabled' : ''} aria-label="${esc(x.r.name)}, log it">${x.done ? '✓' : ''}</button><div class="what"><b>${esc(x.r.name)}</b><span class="small soft"><span class="tag">Marathon</span>, about ${hrs(x.r.min)}. ${esc(x.r.detail)}</span></div><span class="xp">${x.done ? x.done.x : x.r.xp} XP</span></li>`;
-
+const rcard = (x, off) => card({ id: x.r.key, v: x.r.key, a: 'run', track: 'marathon', icon: x.r.type === 'strength' ? 'fitness' : 'marathon', name: x.r.name, off, done: x.done, xp: x.done ? x.done.x : x.r.xp, sub: `${hrs(x.r.min)}${x.r.load === 'H' ? ', hard' : ''}` });
+const ring = (b, st) => { const p = st === 'rest' && !b.got ? 1 : b.need ? Math.min(1, b.got / b.need) : b.got ? 1 : 0, L = 339.3, a = b.need ? b.target / b.need * 2 * Math.PI : 0; return `<div class="ring ${st}" role="img" aria-label="${b.got} of ${b.need} quests done"><svg viewBox="0 0 128 128"><defs><linearGradient id="rg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="var(--glow)"/><stop offset="1" stop-color="var(--glow2)"/></linearGradient></defs><circle cx="64" cy="64" r="54" class="trk"/><circle cx="64" cy="64" r="54" class="val" stroke-dasharray="${L}" stroke-dashoffset="${L * (1 - p)}"/>${b.need && st === 'open' && b.target < b.need ? `<circle cx="${64 + 54 * Math.sin(a)}" cy="${64 - 54 * Math.cos(a)}" r="4" class="goalpt"/>` : ''}</svg><div><b>${st === 'rest' && !b.got ? ic('sleep') : `${b.got}<span>/${b.need || b.got}</span>`}</b></div></div>`; };
 V.today = () => {
-  const k = ui.day, b = C.board(S, k), st = C.status(S, k, today), sk = C.streak(S, today), age = C.diff(k, today), locked = age > C.EDIT_DAYS || age < 0;
-  const one = ((S.journal[C.add(k, -1)] || {}).tomorrow || '').trim(), oneDone = ((S.days[k] || {}).done || {}).one, oneOn = oneDone && !oneDone.off;
-  const tune = age === 0 ? C.tuning(S, today)[0] : null, tips = C.inPlan(S, k) ? C.planOf(S).tips[C.planWeek(S, k)] : '';
-  const wait = S.marathon.start && S.marathon.start > k && C.diff(k, S.marathon.start) <= 21 ? C.diff(k, S.marathon.start) : 0;
-  const msg = st === 'clear' ? 'Gate cleared.' : st === 'rest' ? 'Rest day. Your streak is safe.' : `Finish ${b.target - b.got} more to clear the gate.`;
-  return `<div class="today"><div class="gatebox"><div class="daynav"><button data-a="day" data-v="-1" aria-label="Previous day">‹</button><h1 style="font-size:1.15rem;text-align:center">${age === 0 ? 'Today' : age === 1 ? 'Yesterday' : long(k, { weekday: 'long' })}<br><span class="small soft">${long(k, { month: 'long', day: 'numeric' })}</span></h1><button data-a="day" data-v="1" aria-label="Next day" ${age <= -7 ? 'disabled' : ''}>›</button></div>
-  ${gate(b, st)}<div><p>${age < 0 ? 'A look ahead.' : msg}</p><p class="small soft">${plural(sk.shields, 'shield')} left. A shield covers one missed day; earn one every 7 cleared days.</p></div>
-  ${age >= 0 && !locked ? `<button class="link wide" data-a="pause">${(S.days[k] || {}).pause ? 'Resume this day' : 'Ill or traveling? Pause this day'}</button>` : ''}</div>
-  <div class="stack">
-  ${b.minutes > b.cap && st === 'open' ? `<div class="note warn">This day has ${hrs(b.minutes)} planned and you set ${hrs(b.cap)}. Pick what matters${b.fixed.length ? ' and use minimums for the rest' : ''}.</div>` : ''}
-  ${wait ? `<div class="note">Marathon training starts in ${plural(wait, 'day')}. Until then, easy walks are enough.</div>` : ''}
-  ${b.rest && b.need === 0 ? '<div class="note">Rest day in your marathon plan. Recovery is the training.</div>' : ''}
-  ${one ? `<section><h2>Your one thing</h2><ul class="missions" style="margin-top:10px"><li class="mission ${oneOn ? 'done' : ''}" style="--c:var(--xp)"><button class="tick" data-a="one" ${locked ? 'disabled' : ''} aria-pressed="${!!oneOn}" aria-label="${esc(one)}">${oneOn ? '✓' : ''}</button><div class="what"><b>${esc(one)}</b><span class="small soft">You wrote this in your journal the evening before</span></div><span class="xp">20 XP</span></li></ul></section>` : ''}
-  <section><div class="row between"><h2>Missions</h2><button class="mini" data-a="editq">Add mission</button></div>
-  ${b.fixed.length || b.sessions.length ? `<ul class="missions" style="margin-top:10px">${b.sessions.map(x => session(x, locked)).join('')}${b.fixed.map(x => mission(x, k, locked)).join('')}</ul>` : '<p class="soft" style="margin-top:10px">Nothing scheduled. Add a mission, or enjoy the day.</p>'}</section>
-  ${b.flex.length ? `<section><h2>Any day this week</h2><ul class="missions" style="margin-top:10px">${b.flex.map(x => mission(x, k, locked)).join('')}</ul></section>` : ''}
-  ${tune ? `<div class="note"><p>${tune.dir === 'down' ? `You finished "${esc(tune.q.name)}" on ${tune.r.did} of ${tune.r.due} days. That says the mission is too big, not that you are weak. Try ${tune.to} minutes?` : `"${esc(tune.q.name)}" is nearly automatic (${tune.r.did} of ${tune.r.due} days). Ready for ${tune.to} minutes?`}</p><div class="row" style="margin-top:10px"><button class="mini" data-a="tune" data-v="${tune.q.id}" data-n="${tune.to}">Change to ${tune.to} min</button><button class="mini" data-a="tune" data-v="${tune.q.id}" data-n="0">Keep it</button></div></div>` : ''}
-  ${tips ? `<p class="small soft">Plan week ${C.planWeek(S, k) + 1}: ${esc(tips)}</p>` : ''}
-  ${age >= 0 ? `<section class="row between"><div><h2>Journal</h2><p class="soft">${C.wrote(S.journal[k]) ? 'Written. Add to it any time.' : 'Two lines are enough.'}</p></div><button class="btn ${C.wrote(S.journal[k]) ? '' : 'go'}" data-a="write" data-v="${k}">${C.wrote(S.journal[k]) ? 'Open entry' : 'Write entry'}</button></section>` : ''}
-  </div></div>`;
+  const k = ui.day, b = C.board(S, k), st = C.status(S, k, today), age = C.diff(k, today), off = age > C.EDIT_DAYS || age < 0, sk = C.streak(S, today), begun = C.allDates(S)[0];
+  const one = ((S.journal[C.add(k, -1)] || {}).tomorrow || '').trim(), od = ((S.days[k] || {}).done || {}).one, on = od && !od.off, j = S.journal[k] || {}, side = age >= 0 && begun && k > begun ? C.side(S, k) : null;
+  const tune = age === 0 ? C.tuning(S, today)[0] : null, left = b.target - b.got, first = C.allDates(S).length <= 1 && age === 0, easy = b.fixed.filter(x => x.easy).length;
+  const line = (S.days[k] || {}).pause ? 'Paused' : st === 'clear' ? 'Day cleared' : st === 'rest' ? 'Rest day' : age < 0 ? 'Coming up' : age > 0 ? 'Not cleared' : `${left} more to clear`;
+  const hint = first ? !b.got ? 'Done with one? Tap it.' : st !== 'clear' ? 'Fill the ring to the dot and today counts.' : !j.mood ? 'Last thing: how was today?' : '' : age === 0 && st === 'open' && easy ? `Missed a bit? No problem. ${easy > 1 ? 'Quests are' : 'One quest is'} smaller today.` : '';
+  const strip = Array.from({ length: 7 }, (_, i) => C.add(today, i - 5)).map(d => { const s = d > today ? 'soon' : sk.saved.includes(d) ? 'saved' : begun && d >= begun || d === today ? C.status(S, d, today) : 'none'; return `<button class="d ${s}" data-a="goday" data-v="${d}" aria-pressed="${d === k}" aria-label="${long(d)}"><span>${d === today ? 'Today' : DAYS[C.dow(d)]}</span><i>${s === 'clear' ? ic('check') : s === 'saved' ? ic('shield') : +d.slice(8)}</i></button>`; }).join('');
+  const resc = b.rescue, extra = (resc && !off ? card({ id: 'r' + resc.q.id, v: resc.q.id, a: 'rescue', track: (S.goals[resc.q.goalId] || {}).track || 'life', icon: 'sprout', name: resc.q.floorName || resc.q.name, done: resc.done, xp: resc.done ? resc.done.x : 10, sub: `Second chance, ${resc.min} min` }) : '') + (side ? card({ id: 'side', v: 'side', a: 'side', track: side.track, name: side.name, off, done: side.done, xp: 10, sub: `${C.TRACKS[side.track]}, ${side.min} min`, more: side.done || off ? '' : 'swap', moreIcon: 'swap', moreLabel: 'Show another side quest' }) : '');
+  return `<div class="split"><div class="col lead2"><div class="strip">${strip}</div><div class="hero">${ring(b, st)}<h1>${line}</h1>${hint ? `<p class="hint">${hint}</p>` : ''}</div>${Drive.offer()}</div><div class="col">
+  ${one ? `<div class="list">${card({ id: 'one', v: 'one', a: 'one', track: 'gold', icon: 'star', name: one, off, done: on, xp: 20, sub: 'Your one thing' })}</div>` : ''}
+  <div class="row between head"><h2>Daily quests</h2><button class="icon" data-a="editq" aria-label="New quest">${ic('plus')}</button></div>
+  <div class="list">${b.sessions.map(x => rcard(x, off)).join('')}${b.fixed.map(x => qcard(x, off)).join('') || (b.sessions.length ? '' : '<p class="soft">Nothing planned today.</p>')}</div>
+  ${extra ? `<div class="head"><h2>Side quests</h2></div><div class="list">${extra}</div>` : ''}
+  ${b.flex.length ? `<div class="head"><h2>Weekly gates</h2></div><div class="list">${b.flex.map(x => qcard(x, off)).join('')}</div>` : ''}
+  ${tune ? `<div class="tip"><p>${tune.dir === 'down' ? `"${esc(tune.q.name)}" keeps slipping. Shrink it?` : tune.dir === 'love' ? `You keep doing extra "${esc(tune.q.name)}". Make it bigger?` : `"${esc(tune.q.name)}" is easy now. Level it up?`}</p><button class="chip" data-a="tune" data-v="${tune.q.id}" data-n="${tune.to}">${tune.to} min</button><button class="chip" data-a="tune" data-v="${tune.q.id}" data-n="0">Keep</button></div>` : ''}
+  ${age >= 0 ? `<div class="head"><h2>How was ${age ? 'it' : 'today'}?</h2></div>${moods(j, k)}<button class="link" data-a="write" data-v="${k}">${C.wrote(j) ? 'Open journal' : 'Write a line'}</button>` : ''}</div></div>`;
 };
+const MOOD = [['💀', 'Defeated'], ['😤', 'Struggled'], ['😐', 'Average'], ['💪', 'Solid'], ['⚡', 'Powered up']];
+const moods = (j, k) => `<div class="moods" role="group" aria-label="Mood">${MOOD.map(([e, t], i) => `<button type="button" data-a="mood" data-v="${k}" data-n="${i + 1}" aria-pressed="${+j.mood === i + 1}" aria-label="${t}" title="${t}">${e}</button>`).join('')}</div>`;
 
+/* ---------- goals ---------- */
 V.goals = () => {
-  const gs = C.live(S.goals), on = gs.filter(g => !g.archived), off = gs.filter(g => g.archived), load = C.typicalLoad(S), max = Math.max(S.profile.capEnd, S.profile.capWeek, ...load);
-  return `<div class="row between"><h1>Goals</h1><div class="row"><button class="btn" data-a="coach">Ask the coach</button><button class="btn go" data-a="editg">Add goal</button></div></div>
-  <section style="margin-top:24px"><h2>Your typical week</h2><p class="soft">Planned minutes per day, not counting marathon sessions. Yellow means more than you said you have.</p><div class="load" style="margin-top:12px">${load.map((m, i) => `<div class="${m > (i > 4 ? S.profile.capEnd : S.profile.capWeek) ? 'over' : ''}"><span class="num">${m}</span><i style="height:${m / max * 70}%"></i>${DAYS[i]}</div>`).join('')}</div></section>
-  <section>${on.map(goalCard).join('') || '<p class="soft">No goals yet. Add one, or ask the coach to help you shape it.</p>'}</section>
-  ${off.length ? `<section><h2>Archived</h2>${off.map(g => `<div class="row between" style="padding:8px 0"><span>${esc(g.name)}</span><button class="mini" data-a="archg" data-v="${g.id}">Bring back</button></div>`).join('')}</section>` : ''}`;
+  const gs = C.live(S.goals), on = gs.filter(g => !g.archived), off = gs.filter(g => g.archived), over = C.typicalLoad(S).some((m, i) => m > (i > 4 ? S.profile.capEnd : S.profile.capWeek));
+  return `<div class="row between"><h1>Goals</h1><button class="btn go" data-a="addgoal">${ic('plus')} New</button></div>${over ? '<p class="tip">Your week holds more than the time you set. Trim a quest, or raise it in Settings.</p>' : ''}
+  ${hasRun() ? `<button class="banner" style="--c:var(--marathon)" data-a="tab" data-v="marathon"><span class="orb">${ic('marathon')}</span><span class="t"><b>Marathon plan</b><small>${S.marathon.start ? C.raceDate(S.marathon.start) >= today ? `${plural(C.diff(today, C.raceDate(S.marathon.start)), 'day')} to race day` : 'Finished' : 'Pick a start date'}</small></span>${ic('right')}</button>` : ''}
+  <div class="list goals">${on.map(gcard).join('') || '<p class="soft">Start with one.</p>'}</div>${off.length ? `<details class="fold"><summary>Archived</summary>${off.map(g => `<div class="row between line"><span>${esc(g.name)}</span><button class="chip" data-a="archg" data-v="${g.id}">Bring back</button></div>`).join('')}</details>` : ''}`;
 };
-const goalCard = g => {
-  const ms = Object.entries(g.ms).filter(([, m]) => !m.del).sort((a, b) => (a[1].n || 0) - (b[1].n || 0)), dn = ms.filter(([, m]) => m.done).length, qs = C.live(S.quests).filter(q => q.goalId === g.id && !q.archived), left = g.due ? C.diff(today, g.due) : null;
-  return `<article class="goal" ${c(g.track)}><div class="row between"><div><h2>${esc(g.name)}</h2><span class="small soft">${C.TRACKS[g.track]}${left != null ? left >= 0 ? `, ${plural(left, 'day')} left` : `, due ${long(g.due, { month: 'short', day: 'numeric' })}` : ''}</span></div><button class="mini" data-a="editg" data-v="${g.id}">Edit goal</button></div>${g.why ? `<p class="soft" style="margin-top:8px">${esc(g.why)}</p>` : ''}
-  <div class="cols"><div><h3>Milestones${ms.length ? `, ${dn} of ${ms.length}` : ''}</h3><ul>${ms.map(([id, m]) => `<li class="${m.done ? 'done' : ''}"><button class="tick" data-a="ms" data-v="${g.id}" data-n="${id}" aria-pressed="${!!m.done}" aria-label="${esc(m.text)}">${m.done ? '✓' : ''}</button><span class="what">${esc(m.text)}</span></li>`).join('')}</ul><button class="link" data-a="addms" data-v="${g.id}">Add milestone</button></div>
-  <div><h3>Missions</h3><ul>${qs.map(q => { const r = q.times ? null : C.rate(S, q, today); return `<li><span>${esc(q.name)}<br><span class="small soft">${q.min} min, ${when(q)}${r && r.due > 2 ? `, done ${r.did} of ${r.due}` : ''}</span></span><button class="mini" data-a="editq" data-v="${q.id}" aria-label="Edit ${esc(q.name)}">Edit</button></li>`; }).join('')}</ul><button class="link" data-a="editq" data-g="${g.id}">Add mission</button></div></div></article>`;
+const gcard = g => {
+  const ms = Object.entries(g.ms).filter(([, m]) => !m.del).sort((a, b) => (a[1].n || 0) - (b[1].n || 0)), dn = ms.filter(([, m]) => m.done).length, qs = C.live(S.quests).filter(q => q.goalId === g.id && !q.archived), op = !!ui.open[g.id], nx = ms.find(([, m]) => !m.done), left = g.due ? C.diff(today, g.due) : null;
+  return `<article class="goal ${op ? 'op' : ''}" data-k="${g.id}" ${c(g.track)}><button class="ghead" data-a="expand" data-v="${g.id}" aria-expanded="${op}"><span class="orb">${ic(g.track)}</span><span class="t"><b>${esc(g.name)}</b><small>${left != null && left >= 0 ? `${plural(left, 'day')} left` : nx ? 'Next: ' + esc(nx[1].text) : ms.length ? 'All milestones done' : C.TRACKS[g.track] || 'Life'}</small><span class="bar"><i style="width:${ms.length ? dn / ms.length * 100 : 0}%"></i></span></span>${ic('down', 'chev')}</button>
+  <div class="gbody"><div><h3>Milestones</h3>${ms.map(([id, m]) => `<button class="ms ${m.done ? 'done' : ''}" data-k="${id}" data-a="ms" data-v="${g.id}" data-n="${id}" aria-pressed="${!!m.done}"><i>${m.done ? ic('check') : ''}</i>${esc(m.text)}</button>`).join('')}<button class="link" data-a="addms" data-v="${g.id}">Add milestone</button><h3>Quests</h3>${qs.map(q => `<button class="qline" data-k="${q.id}" data-a="editq" data-v="${q.id}"><span>${esc(q.name)}</span><small>${q.min} min, ${when(q)}</small></button>`).join('')}<div class="row"><button class="link" data-a="editq" data-g="${g.id}">Add quest</button><button class="link" data-a="editg" data-v="${g.id}">Edit goal</button></div></div></div></article>`;
 };
 
+/* ---------- running plan ---------- */
 V.marathon = () => {
   const m = S.marathon, p = C.planOf(S);
-  if (!p) return `<div class="stack"><h1>Marathon</h1><p>Your 18 week plan is a paid document, so it is not stored in the public code. Import it once and it stays with your data${Cloud.can ? ', and reaches your phone when you sign in' : ''}.</p><p class="soft">The file is called marathon-plan.local.js and sits in your arise-tracker folder.</p><button class="btn go" data-a="import">Import plan file</button></div>`;
-  if (!m.start) return `<div class="stack"><h1>Marathon</h1><p>Your plan is loaded: ${plural(18, 'week')}, from ${p[m.unit].totals[0]} to ${Math.max(...p[m.unit].totals.slice(0, 17))} ${m.unit} a week. Pick a race or a start date to put it on your calendar.</p><button class="btn go" data-a="msetup">Set dates</button></div>`;
-  const cw = C.planWeek(S, today), w = ui.week == null ? Math.min(17, Math.max(0, cw)) : ui.week, all = C.schedule(S), wk = all.filter(x => x.week === w).sort((a, b) => a.day - b.day);
-  const logged = i => { const f = C.add(m.start, i * 7); return C.summary(S, f, C.add(f, 6), today).dist; }, tot = p[m.unit].totals, max = Math.max(...tot), race = C.raceDate(m.start), left = C.diff(today, race);
-  const pc = p.paces[m.unit][m.goal], due = all.filter(x => x.date < today && C.diff(x.date, today) <= 14), miss = due.filter(x => !S.runs[x.key] || S.runs[x.key].del).length;
-  const free = C.live(S.runs).filter(r => r.type === 'free').sort((a, b) => a.date < b.date ? 1 : -1).slice(0, 5);
-  return `<div class="row between"><div><h1>Marathon</h1><p class="soft">${left > 0 ? `${plural(left, 'day')} to race day, ${long(race, { month: 'long', day: 'numeric', year: 'numeric' })}` : left === 0 ? 'Race day is today' : `Race day was ${long(race)}`}</p></div><div class="row"><button class="btn" data-a="run" data-v="">Log another run</button><button class="btn" data-a="msetup">Change dates or pace</button></div></div>
-  ${miss >= 4 ? `<div class="note warn" style="margin-top:18px">${miss} sessions missed in the last two weeks. Do not squeeze them in. Pick up with this week, keep it easy, and if you were ill or hurt, move the start date back.</div>` : ''}
-  <section style="margin-top:24px"><h2>Weekly distance</h2><p class="soft small">Dim bars are the plan, yellow is what you ran. Choose a week to see it.</p><div class="weeks" style="margin-top:10px">${tot.map((t, i) => { const d = logged(i); return `<button data-a="week" data-v="${i}" aria-pressed="${i === w}" aria-label="Week ${i + 1}, ${t} ${m.unit} planned, ${d.toFixed(1)} run"><span class="plan" style="height:${t / max * 115}px"><i style="height:${Math.min(100, d / t * 100)}%"></i></span>${i + 1}</button>`; }).join('')}</div></section>
-  <section><h2>Week ${w + 1}, ${p.phases[w].toLowerCase()}</h2><p class="soft">${long(C.add(m.start, w * 7), { month: 'long', day: 'numeric' })} to ${long(C.add(m.start, w * 7 + 6), { month: 'long', day: 'numeric' })}. ${tot[w]} ${m.unit} planned. ${esc(p.tips[w])}</p>
-  <ul class="missions" style="margin-top:12px">${wk.map(x => { const r = S.runs[x.key] && !S.runs[x.key].del ? S.runs[x.key] : null; return `<li class="mission ${r ? 'done' : ''}" style="--c:var(--marathon)"><button class="tick" data-a="run" data-v="${x.key}" ${x.date > today && !r ? 'disabled' : ''} aria-label="Log ${esc(x.name)}">${r ? '✓' : ''}</button><div class="what"><b>${DAYS[x.day]}: ${esc(x.name)}</b><span class="small soft">${r ? `${r.dist ? `${r.dist} ${r.unit}, ` : ''}${r.min ? hrs(r.min) : ''}${r.rpe ? `, effort ${r.rpe} of 10` : ''}${r.note ? `. ${esc(r.note)}` : ''}` : `${esc(x.detail)}. About ${hrs(x.min)}, ${{ L: 'low', M: 'medium', H: 'high' }[x.load]} load`}</span></div>${r || x.type === 'race' ? '' : `<button class="mini" data-a="move" data-v="${x.key}">Move</button>`}</li>`; }).join('')}</ul></section>
-  <section><h2>Your paces for ${m.goal}</h2><table style="margin-top:8px"><tr><th>Easy</th><td class="num">${pc[0]} per ${m.unit}</td></tr><tr><th>Marathon</th><td class="num">${pc[1]} per ${m.unit}</td></tr><tr><th>Interval</th><td class="num">${pc[2]} per ${m.unit}</td></tr></table><p class="small soft" style="margin-top:10px">Sharp or worsening pain means stop, not push. See a professional if it lasts more than a few days.</p></section>
-  ${free.length ? `<section><h2>Other runs</h2><ul class="missions" style="margin-top:10px">${free.map(r => `<li class="mission done" style="--c:var(--marathon)"><button class="tick" data-a="run" data-v="${r.id}" aria-label="Edit run">✓</button><div class="what">${long(r.date, { month: 'short', day: 'numeric' })}: ${r.dist} ${r.unit}, ${hrs(r.min)}</div></li>`).join('')}</ul></section>` : ''}`;
+  if (!p) return `<h1>Run</h1><p class="soft">The plan is not on this device yet.</p><button class="btn go" data-a="import">Import plan file</button>`;
+  if (!m.start) return `<div class="hero"><div class="pulse">${ic('marathon')}</div><h1>18 weeks to a marathon</h1><p class="soft">${p[m.unit].totals[0]} ${m.unit} in week 1. ${Math.max(...p[m.unit].totals.slice(0, 17))} at the peak.</p><button class="btn go" data-a="msetup">Pick a date</button></div>`;
+  const cw = C.planWeek(S, today), w = ui.week == null ? Math.min(17, Math.max(0, cw)) : ui.week, all = C.schedule(S), wk = all.filter(x => x.week === w).sort((a, b) => a.day - b.day), tot = p[m.unit].totals, max = Math.max(...tot), race = C.raceDate(m.start), left = C.diff(today, race), pc = p.paces[m.unit][m.goal];
+  const ran = i => { const f = C.add(m.start, i * 7); return C.summary(S, f, C.add(f, 6), today).dist; }, miss = all.filter(x => x.date < today && C.diff(x.date, today) <= 14 && (!S.runs[x.key] || S.runs[x.key].del)).length;
+  return `<button class="link" data-a="tab" data-v="goals">${ic('left')} Goals</button><div class="row between"><div><h1>${left > 0 ? plural(left, 'day') : left === 0 ? 'Race day' : 'Finished'}</h1><p class="soft">${left > 0 ? 'to race day, ' : ''}${long(race, { month: 'long', day: 'numeric', year: 'numeric' })}</p></div><button class="icon" data-a="msetup" aria-label="Change dates or pace">${ic('gear')}</button></div>
+  <div class="weeks">${tot.map((t, i) => `<button data-a="week" data-v="${i}" aria-pressed="${i === w}" aria-label="Week ${i + 1}, ${t} ${m.unit} planned, ${ran(i).toFixed(1)} run"><span style="height:${t / max * 100}%"><i style="height:${Math.min(100, ran(i) / t * 100)}%"></i></span></button>`).join('')}</div>
+  ${miss >= 4 ? `<p class="tip">You missed ${miss} sessions in two weeks. Do not catch up, just start from this week. If you were ill or hurt, move the start date back.</p>` : ''}
+  <div class="row between head"><h2>Week ${w + 1}, ${p.phases[w].toLowerCase()}</h2><span class="soft">${ran(w).toFixed(1)} of ${tot[w]} ${m.unit}</span></div><p class="soft">${esc(p.tips[w])}</p>
+  <div class="list">${wk.map(x => { const r = S.runs[x.key] && !S.runs[x.key].del ? S.runs[x.key] : null; return card({ id: x.key, v: x.key, a: 'run', more: r || x.type === 'race' ? '' : 'move', track: 'marathon', icon: x.type === 'strength' ? 'fitness' : 'marathon', name: `${DAYS[x.day]}: ${x.name}`, done: r, off: x.date > today && !r, xp: r ? r.x : x.xp, sub: r ? `${r.dist ? `${r.dist} ${r.unit}, ` : ''}${hrs(r.min)}` : esc(x.detail) }); }).join('')}</div>
+  <button class="link" data-a="run" data-v="">Log another run</button>
+  <details class="fold"><summary>Paces for ${m.goal}</summary><div class="line row between"><span>Easy</span><b>${pc[0]} per ${m.unit}</b></div><div class="line row between"><span>Marathon</span><b>${pc[1]} per ${m.unit}</b></div><div class="line row between"><span>Interval</span><b>${pc[2]} per ${m.unit}</b></div><p class="soft small">Sharp or growing pain means stop. See a professional if it lasts.</p></details>`;
 };
 
-const PROMPTS = ['What went better than you expected?', 'Where did your attention actually go today?', 'What did you avoid, and what was the real reason?', 'What would make tomorrow 10% easier?', 'What did you learn that you want to keep?', 'Who helped you, or who did you help?', 'What was in your control today, and what was not?', 'What are you proud of that nobody saw?'];
-const VIRTUES = { wisdom: 'Wisdom', courage: 'Courage', justice: 'Justice', temperance: 'Temperance' };
-const cal = () => {
-  const [y, mo] = ui.cal.split('-').map(Number), first = C.key(new Date(y, mo - 1, 1, 12)), n = new Date(y, mo, 0).getDate();
-  return `<div class="row between"><button class="mini" data-a="cal" data-v="-1" aria-label="Previous month">‹</button><b class="num">${C.parse(first).toLocaleDateString('en-US', { month: 'long', year: 'numeric' })}</b><button class="mini" data-a="cal" data-v="1" aria-label="Next month">›</button></div><div class="cal" style="margin-top:10px">${DAYS.map(d => `<span>${d[0]}</span>`).join('')}${'<i></i>'.repeat(C.dow(first))}${Array.from({ length: n }, (_, i) => { const k = C.add(first, i); return `<button data-a="write" data-v="${k}" class="${C.wrote(S.journal[k]) || (S.journal[k] || {}).old ? 'w' : ''} ${k === today ? 'now' : ''}" aria-pressed="${k === ui.jday}" aria-label="${long(k)}" ${k > today ? 'disabled' : ''}>${i + 1}</button>`; }).join('')}</div>`;
-};
-const facts = k => { const d = C.doneOn(S, k).filter(x => x.id !== 'one').map(x => x.n), r = C.runsOn(S, k).map(x => x.name || 'Run'); return [...r, ...d]; };
-const results = () => { const f = ui.find.trim().toLowerCase(); if (f.length < 2) return ''; const hit = Object.entries(S.journal).filter(([, j]) => !j.del && ['text', 'win', 'lesson', 'tomorrow'].some(x => (j[x] || '').toLowerCase().includes(f))).sort((a, b) => a[0] < b[0] ? 1 : -1); return hit.length ? hit.slice(0, 20).map(([k, j]) => `<button class="found" data-a="write" data-v="${k}"><b>${long(k, { month: 'short', day: 'numeric', year: 'numeric' })}</b><br><span class="small soft">${esc([j.text, j.win, j.lesson, j.tomorrow].filter(Boolean).join(' ').slice(0, 90))}</span></button>`).join('') : '<p class="soft">No entries match.</p>'; };
+/* ---------- journal ---------- */
+const PROMPTS = ['What went better than you expected?', 'Where did your attention go today?', 'What did you avoid, and why?', 'What would make tomorrow easier?', 'What did you learn today?', 'Who helped you, or who did you help?', 'What was in your control today?', 'What are you proud of that nobody saw?'];
+const VIRTUES = { courage: 'did something hard', justice: 'was kind', wisdom: 'thought before acting', temperance: 'resisted an urge' };
+const facts = k => [...C.runsOn(S, k).map(x => x.name || 'Run'), ...C.doneOn(S, k).map(x => x.n)].filter(Boolean);
+const results = () => { const f = ui.find.trim().toLowerCase(); if (f.length < 2) return ''; const hit = Object.entries(S.journal).filter(([, j]) => !j.del && ['text', 'win', 'lesson', 'tomorrow'].some(x => (j[x] || '').toLowerCase().includes(f))).sort((a, b) => a[0] < b[0] ? 1 : -1); return hit.length ? hit.slice(0, 20).map(([k, j]) => `<button class="qline" data-a="write" data-v="${k}"><span>${long(k, { month: 'short', day: 'numeric', year: 'numeric' })}</span><small>${esc([j.text, j.win, j.lesson, j.tomorrow].filter(Boolean).join(' ').slice(0, 80))}</small></button>`).join('') : '<p class="soft">Nothing found.</p>'; };
+const cal = () => { const [y, mo] = ui.cal.split('-').map(Number), first = C.key(new Date(y, mo - 1, 1, 12)), n = new Date(y, mo, 0).getDate(); return `<div class="row between"><button class="icon" data-a="cal" data-v="-1" aria-label="Previous month">${ic('left')}</button><b>${C.parse(first).toLocaleDateString('en-US', { month: 'long', year: 'numeric' })}</b><button class="icon" data-a="cal" data-v="1" aria-label="Next month">${ic('right')}</button></div><div class="cal">${DAYS.map(d => `<span>${d[0]}</span>`).join('')}${'<span></span>'.repeat(C.dow(first))}${Array.from({ length: n }, (_, i) => { const k = C.add(first, i), j = S.journal[k] || {}; return `<button data-a="write" data-v="${k}" class="${C.wrote(j) || j.old || j.mood ? 'w' : ''}" aria-pressed="${k === ui.jday}" aria-label="${long(k)}" ${k > today ? 'disabled' : ''}>${j.mood && !j.del ? MOOD[j.mood - 1][0] : i + 1}</button>`; }).join('')}</div>`; };
 V.journal = () => {
   const k = ui.jday, j = S.journal[k] || { virtues: {} }, f = facts(k), prompt = PROMPTS[Math.abs(C.diff('2026-01-01', k)) % PROMPTS.length], back = [365, 90, 30].map(n => C.add(k, -n)).find(d => C.wrote(S.journal[d]));
-  const scale = (name, labels) => `<div class="scale" role="group" aria-label="${name}">${labels.map((t, i) => `<button type="button" data-a="scale" data-v="${name}" data-n="${i + 1}" aria-pressed="${+j[name] === i + 1}">${t}</button>`).join('')}</div>`;
-  const area = (id, lab, ph, rows) => `<label for="j-${id}">${lab}</label><textarea id="j-${id}" data-j="${id}" rows="${rows}" placeholder="${ph}">${esc(j[id])}</textarea>`;
-  return `<div class="jgrid"><div class="paper"><h2>${long(k, { weekday: 'long', month: 'long', day: 'numeric' })}</h2><p class="soft small" id="jstate">${C.wrote(j) ? 'Saved' : 'Saves as you type'}</p>
-  ${f.length ? `<p style="margin-top:14px">What you did: ${esc(f.join(', '))}.</p>` : ''}
-  <div class="lab">How was the day?</div>${scale('mood', ['Rough', 'Low', 'Okay', 'Good', 'Great'])}
-  <div class="lab">Energy</div>${scale('energy', ['1', '2', '3', '4', '5'])}
-  <label for="j-sleep">Hours slept last night</label><input id="j-sleep" data-j="sleep" type="number" inputmode="decimal" min="0" max="16" step="0.5" value="${esc(j.sleep)}" style="max-width:120px">
-  ${area('text', 'Today', esc(prompt), 7)}${area('win', 'One win', 'Small counts', 1)}${area('lesson', 'One thing to do differently', 'Be specific and kind', 1)}
-  ${S.profile.virtues ? `<div class="lab">Which virtues did you practice?</div><div class="scale">${Object.entries(VIRTUES).map(([id, t]) => `<button type="button" data-a="virtue" data-v="${id}" aria-pressed="${!!j.virtues[id]}">${t}</button>`).join('')}</div>` : ''}
-  ${area('tomorrow', 'The one thing that matters tomorrow', 'It will be waiting at the top of tomorrow\'s missions', 1)}
-  ${back ? `<p style="margin-top:22px" class="soft">${plural(C.diff(back, k), 'day')} earlier you wrote: "${esc((S.journal[back].text || S.journal[back].win || '').slice(0, 180))}" <button class="link" data-a="write" data-v="${back}">Read it</button></p>` : ''}
-  ${C.wrote(j) || j.mood ? '<button class="link" style="margin-top:20px" data-a="jdel">Delete entry</button>' : ''}</div>
-  <aside class="stack">${cal()}<div class="f"><label for="find">Search entries</label><input id="find" type="search" value="${esc(ui.find)}"></div><div id="found">${results()}</div><button class="link" data-a="exportmd">Export journal as text</button></aside></div>`;
+  const chips = (name, list) => `<div class="chips">${list.map((t, i) => `<button type="button" class="chip" data-a="scale" data-v="${name}" data-n="${i + 1}" aria-pressed="${+(j[name] || 0) === i + 1}">${t}</button>`).join('')}</div>`, area = (id, lab, ph, rows) => `<label for="j-${id}">${lab}</label><textarea id="j-${id}" data-j="${id}" rows="${rows}" placeholder="${esc(ph)}">${esc(j[id])}</textarea>`;
+  return `<div class="row between"><h1>${k === today ? 'Today' : long(k, { month: 'long', day: 'numeric' })}</h1><button class="icon" data-a="showcal" aria-label="Calendar and search" aria-expanded="${!!ui.cal}">${ic('cal')}</button></div>
+  <div class="split jr ${ui.cal ? 'withcal' : ''}">${ui.cal ? `<div class="col calcol" data-k="cal"><div class="panel">${cal()}<div class="f"><label for="find">Search</label><input id="find" type="search" value="${esc(ui.find)}"></div><div id="found">${results()}</div></div></div>` : ''}<div class="col" data-k="page">${moods(j, k)}<div class="f page" data-k="p${k}"><label>Today I...</label><div class="chips">${Object.entries(VIRTUES).map(([id, t]) => `<button type="button" class="chip" data-a="virtue" data-v="${id}" aria-pressed="${!!j.virtues[id]}">${t}</button>`).join('')}</div>${area('text', prompt, 'Write anything', 6)}${area('tomorrow', 'One thing for tomorrow', 'It becomes tomorrow\'s top quest', 1)}
+  <details class="fold"><summary>More</summary>${area('win', 'A win', 'Small counts', 1)}${area('lesson', 'Do differently', 'Be kind and specific', 1)}<label>Energy</label>${chips('energy', ['1', '2', '3', '4', '5'])}<label for="j-sleep">Hours slept</label><input id="j-sleep" data-j="sleep" type="number" inputmode="decimal" min="0" max="16" step="0.5" value="${esc(j.sleep || '')}"></details></div>
+  <p class="soft small" id="jstate">${C.wrote(j) || j.mood ? 'Saved' : 'Saves as you type'}</p>${f.length ? `<p class="soft">Done: ${esc(f.join(', '))}</p>` : ''}
+  ${back ? `<button class="tip" data-a="write" data-v="${back}">${plural(C.diff(back, k), 'day')} ago: "${esc((S.journal[back].text || S.journal[back].win || '').slice(0, 120))}"</button>` : ''}${C.wrote(j) || j.mood ? '<button class="link bad" data-a="jdel">Delete entry</button>' : ''}</div></div>`;
 };
 
-V.progress = () => {
-  const mon = C.monday(today), w = C.summary(S, mon, today, today), lw = C.summary(S, C.add(mon, -7), C.add(mon, -1), today), xp = C.totalXP(S), ri = C.rankIdx(xp), st = C.streak(S, today), mins = Object.entries(w.min).sort((a, b) => b[1] - a[1]), mx = Math.max(1, ...mins.map(x => x[1])), f1 = v => v == null ? 'None yet' : v.toFixed(1), nx = C.RANKS[ri + 1];
-  return `<h1>Progress</h1><section style="margin-top:20px"><h2>This week</h2><div class="stats" style="margin-top:12px"><div><b>${w.xp}</b><span class="soft">XP, ${lw.xp} last week</span></div><div><b>${w.clear}</b><span class="soft">cleared days</span></div><div><b>${w.done}</b><span class="soft">missions done</span></div><div><b>${w.dist.toFixed(1)}</b><span class="soft">${S.marathon.unit} run</span></div><div><b>${f1(w.mood)}</b><span class="soft">average mood of 5</span></div><div><b>${f1(w.sleep)}</b><span class="soft">hours of sleep</span></div></div>
-  ${mins.length ? `<h3 style="margin-top:22px">Where your time went</h3><div style="max-width:600px;margin-top:6px">${mins.map(([t, m]) => `<div class="hbar" ${c(t)}><span>${C.TRACKS[t]}</span><i style="width:${m / mx * 100}%"></i><span class="num">${hrs(m)}</span></div>`).join('')}</div>` : '<p class="soft" style="margin-top:14px">Finish a mission and your week shows up here.</p>'}</section>
-  <section><h2>Weekly review</h2><p class="soft">The coach reads your numbers and suggests one change. Journal text stays private unless you tick the box.</p><label class="chk" style="margin-top:10px;display:flex;gap:10px;max-width:68ch"><input type="checkbox" id="incl" style="width:22px;height:22px;flex:none"> Include this week's journal text. Free AI services may use what you send to improve their products.</label><button class="btn go" style="margin-top:12px" data-a="review" ${ui.busy ? 'disabled' : ''}>${ui.busy ? 'Reviewing your week' : 'Review my week'}</button>${ui.err ? `<p class="err" style="margin-top:12px">${esc(ui.err)}</p>` : ''}${ui.review ? `<div class="note" style="margin-top:16px;white-space:pre-wrap">${esc(ui.review)}</div>` : ''}</section>
-  <section><h2>Ranks and rewards</h2><p class="soft">${xp.toLocaleString()} XP in total${nx ? `, ${(nx.xp - xp).toLocaleString()} to rank ${nx.rank}` : ''}. Rewards are yours to rewrite.</p><ul class="ranks" style="margin-top:10px">${C.RANKS.map((r, i) => `<li class="f ${i > ri ? 'lock' : ''}"><span class="num">${r.rank}</span><span>${esc(r.title)}<br><span class="small soft">${i <= ri ? 'Reached' : r.xp.toLocaleString() + ' XP'}</span></span><input data-r="${r.rank}" maxlength="80" aria-label="Reward for rank ${r.rank}" value="${esc(reward(i))}"></li>`).join('')}</ul></section>
-  <section><h2>Achievements</h2><p class="soft">Best streak ${plural(st.best, 'day')}, ${plural(st.cleared, 'gate')} cleared.</p><ul class="ach" style="margin-top:8px">${C.ACH.map(a => `<li class="${S.ach[a[0]] ? 'on' : ''}"><b>${a[1]}</b><span class="small">${a[2]}</span></li>`).join('')}</ul></section>`;
+/* ---------- rewards ---------- */
+V.rewards = () => {
+  const xp = C.totalXP(S), ri = C.rankIdx(xp), nx = C.RANKS[ri + 1], star = C.star(xp), w = C.summary(S, C.monday(today), today, today), got = C.ACH.filter(a => S.ach[a[0]]).length, hs = C.hours(S), total = hs.reduce((t, h) => t + h.h, 0);
+  const from = nx ? C.RANKS[ri].xp : C.RANKS[5].xp + star * C.STAR_XP, to = nx ? nx.xp : from + C.STAR_XP, stars = nx ? [] : [star, star + 1].filter(Boolean);
+  const rung = (key, label, text, on, col) => `<button class="rung ${on ? 'on' : ''}" data-a="prize" data-v="${key}" style="--c:${col}"><b>${label}</b><span>${esc(text)}</span>${ic(on ? 'gift' : 'lock')}</button>`;
+  return `<div class="split"><div class="col"><div class="hero"><div class="bigrank" style="--c:${RC[ri]}">${C.RANKS[ri].rank}${star ? `<sup>${star}</sup>` : ''}</div><h1>${esc(C.RANKS[ri].title)}</h1><div class="bar"><i style="width:${(xp - from) / (to - from) * 100}%"></i></div><p class="soft">${(to - xp).toLocaleString()} XP to ${nx ? 'rank ' + nx.rank : 'star ' + (star + 1)}</p></div>
+  <h2>Your rewards</h2><div class="ladder">${C.RANKS.map((r, i) => rung(i, r.rank, reward(i), i <= ri, RC[i])).join('')}${stars.map(n => rung('S' + n, 'S' + n, S.rewards['S' + n] || 'Choose a reward', n <= star, 'var(--gold)')).join('')}</div>${nx ? '<p class="soft small">After S come stars. They never run out.</p>' : ''}</div>
+  <div class="col"><h2>${total < 1 ? 'Time invested' : `${Math.round(total)} hours invested`}</h2>${hs.length ? `<div class="mastery">${hs.map(h => `<div class="mrow" ${c(h.track)}><span class="orb">${ic(h.track)}</span><span class="t"><span class="row between"><b>${C.TRACKS[h.track] || 'Life'}</b><small>${h.name}</small></span><span class="bar"><i style="width:${h.pct * 100}%"></i></span><small>${h.h < 1 ? Math.round(h.h * 60) + ' min' : +h.h.toFixed(1) + ' h'}${h.next ? `, ${+h.left.toFixed(1)} h to ${h.next}` : ''}</small></span></div>`).join('')}</div>` : '<p class="soft">Your first quest starts the clock.</p>'}
+  <h2>This week</h2><div class="stats"><div><b>${w.xp}</b><small>XP</small></div><div><b>${w.clear}</b><small>cleared</small></div><div><b>${w.done}</b><small>quests</small></div><div><b>${w.mood ? MOOD[Math.round(w.mood) - 1][0] : '?'}</b><small>mood</small></div></div>
+  <button class="btn wide" data-a="askreview" ${ui.busy ? 'disabled' : ''}>${ui.busy ? 'Reading your week' : 'Review my week with AI'}</button>${ui.err ? `<p class="err">${esc(ui.err)}</p>` : ''}${ui.review ? `<div class="tip pre">${esc(ui.review)}</div>` : ''}
+  <h2>Badges, ${got} of ${C.ACH.length}</h2><div class="badges">${C.ACH.map(a => `<button class="badge ${S.ach[a[0]] ? 'on' : ''}" data-a="badge" data-v="${a[0]}">${ic(S.ach[a[0]] ? 'medal' : 'lock')}<span>${a[1]}</span></button>`).join('')}</div></div></div>`;
+};
+
+/* ---------- friends ---------- */
+V.friends = () => {
+  const f = ui.fr, me = C.card(S, today), all = [Object.assign({ id: 'me' }, me), ...f.list.filter(x => x.level)].sort((a, b) => b.days - a.days || b.xp - a.xp), wait = f.list.filter(x => !x.level), sum = all.reduce((t, x) => t + Math.min(7, x.days || 0), 0);
+  if (f.err) return `<div class="hero"><div class="pulse off">${ic('friends')}</div><h1>Not ready yet</h1><p class="soft">${f.err === 'rules' ? Cloud.role === 'member' ? 'The owner needs to update the app first.' : 'Your database needs the newest rules.' : 'Could not load friends. Check your connection.'}</p>${f.err === 'rules' && Cloud.role !== 'member' ? '<button class="btn go" data-a="rules">Update rules</button>' : '<button class="btn" data-a="refriend">Try again</button>'}</div>`;
+  if (!S.profile.code) return `<div class="hero"><div class="pulse">${ic('friends')}</div><h1>Better together</h1><p class="soft">Friends see your name, rank, streak and days cleared. Never your goals, quests or journal.</p><button class="btn go" data-a="joinfriends" ${f.busy ? 'disabled' : ''}>${f.busy ? 'One moment' : 'Start'}</button></div>`;
+  return `<div class="row between"><h1>Friends</h1><button class="btn go" data-a="addfriend">${ic('add')} Add</button></div>
+  ${f.asks.map(a => `<div class="tip" data-k="a${esc(a.id)}"><p><b>${esc(a.name)}</b> wants to connect</p><button class="chip" data-a="accept" data-v="${esc(a.id)}" aria-pressed="true">Accept</button><button class="chip" data-a="refuse" data-v="${esc(a.id)}">No</button></div>`).join('')}
+  ${all.length > 1 ? `<div class="team"><div class="row between"><b>Together this week</b><span class="num">${sum} of ${all.length * 7} days</span></div><div class="bar"><i style="width:${sum / all.length / 7 * 100}%"></i></div></div>` : ''}
+  <div class="list grid2">${all.map(x => { const i = Math.min(5, Math.max(0, x.rank | 0)); return `<div class="friend ${x.id === 'me' ? 'me' : ''}" data-k="${esc(x.id)}"><span class="rank" style="--c:${RC[i]}">${C.RANKS[i].rank}${x.star ? `<sup>${+x.star}</sup>` : ''}</span><span class="t"><b>${x.id === 'me' ? 'You' : esc(x.name)}</b><small>Lv ${+x.level || 1}, ${+x.streak || 0} day streak</small><span class="pips">${Array.from({ length: 7 }, (_, n) => `<i class="${n < x.days ? 'on' : ''}"></i>`).join('')}</span></span>${x.id === 'me' ? '' : `<button class="icon" data-a="cheer" data-v="${esc(x.id)}" aria-label="Cheer for ${esc(x.name)}">👏</button><button class="icon" data-a="fmore" data-v="${esc(x.id)}" aria-label="Options">${ic('more')}</button>`}</div>`; }).join('')}</div>
+  ${wait.length ? `<p class="soft">${plural(wait.length, 'request')} waiting for an answer.</p>` : ''}${all.length < 2 && !wait.length ? '<p class="soft">Send your link to one person. It is easier with company.</p>' : ''}`;
 };
 
 /* ---------- forms ---------- */
 const goalForm = id => {
   const g = id ? S.goals[id] : { name: '', track: 'research', why: '', due: '' };
-  form(id ? 'Edit goal' : 'Add goal', `<label for="a1">What do you want?</label><input id="a1" name="name" maxlength="80" value="${esc(g.name)}"><label for="a2">Track</label><select id="a2" name="track">${Object.entries(C.TRACKS).map(([k, t]) => `<option value="${k}" ${k === g.track ? 'selected' : ''}>${t}</option>`).join('')}</select><label for="a3">Why it matters</label><textarea id="a3" name="why" rows="2" maxlength="240">${esc(g.why)}</textarea><label for="a4">Target date, optional</label><input id="a4" name="due" type="date" value="${esc(g.due)}">`, fd => {
+  form(id ? 'Edit goal' : 'New goal', `<label for="a1">What do you want?</label><input id="a1" name="name" maxlength="80" value="${esc(g.name)}"><label for="a2">Track</label><select id="a2" name="track">${Object.entries(C.TRACKS).map(([k, t]) => `<option value="${k}" ${k === g.track ? 'selected' : ''}>${t}</option>`).join('')}</select><label for="a3">Why it matters</label><textarea id="a3" name="why" rows="2" maxlength="240">${esc(g.why)}</textarea><label for="a4">Target date, optional</label><input id="a4" name="due" type="date" value="${esc(g.due)}">`, fd => {
     const name = fd.get('name').trim(); if (!name) return 'Give the goal a name.';
     const k = id || C.uid(); S.goals[k] = Object.assign({ id: k, ms: {} }, S.goals[k], { name, track: fd.get('track'), why: fd.get('why').trim(), due: fd.get('due') }); touch('goals/' + k); close(); render();
   }, id ? `<button type="button" class="btn" data-a="archg" data-v="${id}">Archive</button><button type="button" class="link bad" data-a="delg" data-v="${id}">Delete</button>` : '');
@@ -201,18 +269,18 @@ const goalForm = id => {
 const questForm = (id, gid) => {
   const gs = C.live(S.goals).filter(g => !g.archived); if (!gs.length) return goalForm();
   const q = id ? S.quests[id] : { name: '', goalId: gid || gs[0].id, min: 25, effort: 'steady', days: [0, 1, 2, 3, 4], times: 0, floor: 5, floorName: '' };
-  form(id ? 'Edit mission' : 'Add mission', `<label for="b1">Mission</label><input id="b1" name="name" maxlength="80" value="${esc(q.name)}" placeholder="Something you can see is done"><label for="b2">Goal</label><select id="b2" name="goalId">${gs.map(g => `<option value="${g.id}" ${g.id === q.goalId ? 'selected' : ''}>${esc(g.name)}</option>`).join('')}</select>
+  form(id ? 'Edit quest' : 'New quest', `<label for="b1">Quest</label><input id="b1" name="name" maxlength="80" value="${esc(q.name)}" placeholder="Something you can see is done"><label for="b2">Goal</label><select id="b2" name="goalId">${gs.map(g => `<option value="${g.id}" ${g.id === q.goalId ? 'selected' : ''}>${esc(g.name)}</option>`).join('')}</select>
   <div class="two"><div><label for="b3">Minutes</label><input id="b3" name="min" type="number" inputmode="numeric" min="5" max="240" value="${q.min}"></div><div><label for="b4">Effort</label><select id="b4" name="effort">${Object.keys(C.EFFORT).map(e => `<option ${e === q.effort ? 'selected' : ''}>${e}</option>`).join('')}</select></div></div>
   <label>On these days</label><div class="days">${DAYS.map((d, i) => `<label><input type="checkbox" name="days" value="${i}" ${!q.times && q.days.includes(i) ? 'checked' : ''}><span>${d}</span></label>`).join('')}</div>
-  <label for="b5">Or any day, this many times a week</label><input id="b5" name="times" type="number" inputmode="numeric" min="0" max="7" value="${q.times || ''}" placeholder="Leave empty to use the days above">
-  <label for="b6">Minimum version for bad days</label><input id="b6" name="floorName" maxlength="80" value="${esc(q.floorName)}" placeholder="So small you cannot say no">
-  <label class="chk"><input type="checkbox" name="phys" ${q.phys ? 'checked' : ''}><span>Tires the body. Becomes optional on marathon rest days and hard runs.</span></label>`, fd => {
+  <label for="b5">Or, times a week on any day</label><input id="b5" name="times" type="number" inputmode="numeric" min="0" max="7" value="${q.times || ''}" placeholder="Empty = use the days above">
+  <label for="b6">Tiny version for bad days</label><input id="b6" name="floorName" maxlength="80" value="${esc(q.floorName)}" placeholder="So small you cannot say no">
+  <label class="chk"><input type="checkbox" name="phys" ${q.phys ? 'checked' : ''}><span>Tires the body</span></label>`, fd => {
     const name = fd.get('name').trim(), min = Math.round(+fd.get('min')), times = Math.min(7, Math.max(0, Math.round(+fd.get('times') || 0))), days = times ? [] : fd.getAll('days').map(Number);
-    if (!name) return 'Give the mission a name.'; if (!(min >= 5 && min <= 240)) return 'Minutes must be between 5 and 240.'; if (!times && !days.length) return 'Pick at least one day, or a number of times a week.';
+    if (!name) return 'Give the quest a name.'; if (!(min >= 5 && min <= 240)) return 'Minutes must be between 5 and 240.'; if (!times && !days.length) return 'Pick at least one day, or a number of times a week.';
     const k = id || C.uid(); S.quests[k] = Object.assign({ id: k, from: today, floor: 5 }, S.quests[k], { name, goalId: fd.get('goalId'), min, effort: fd.get('effort'), times, days, floorName: fd.get('floorName').trim(), phys: !!fd.get('phys') });
     touch('quests/' + k); close(); render();
     const over = C.typicalLoad(S).findIndex((m, i) => m > (i > 4 ? S.profile.capEnd : S.profile.capWeek)); if (over >= 0) toast(`${DAYS[over]} is now over the time you set.`);
-  }, id ? `<button type="button" class="link bad" data-a="delq" data-v="${id}">Remove mission</button>` : '');
+  }, id ? `<button type="button" class="link bad" data-a="delq" data-v="${id}">Remove quest</button>` : '');
 };
 const runForm = key => {
   const x = key ? C.schedule(S).find(s => s.key === key) : null, old = key && S.runs[key] && !S.runs[key].del ? S.runs[key] : null, free = !x, m = S.marathon, strength = x && x.type === 'strength', r = old || { date: x && x.date && x.date <= today ? x.date : today, dist: x ? x.dist || '' : '', min: x ? x.min : '', rpe: '', note: '', unit: m.unit };
@@ -225,7 +293,7 @@ const runForm = key => {
 };
 const marathonForm = () => {
   const m = S.marathon, next = m.start || C.add(C.monday(today), 7);
-  form('Marathon dates and pace', `<label for="m0">I know my</label><select id="m0" name="mode"><option value="start">start date</option><option value="race">race date</option></select><label for="m1">Date</label><input id="m1" name="date" type="date" value="${next}"><p class="small soft" style="margin-top:6px">The plan runs 18 weeks, Monday to Sunday, and race day is the final Sunday. Other dates move to the matching week.</p><div class="two"><div><label for="m2">Units</label><select id="m2" name="unit"><option value="mi" ${m.unit === 'mi' ? 'selected' : ''}>miles</option><option value="km" ${m.unit === 'km' ? 'selected' : ''}>km</option></select></div><div><label for="m3">Goal time</label><select id="m3" name="goal">${['4:30', '4:45', '5:00', '5:30', '6:00'].map(g => `<option ${g === m.goal ? 'selected' : ''}>${g}</option>`).join('')}</select></div></div>`, fd => {
+  form('Marathon dates and pace', `<label for="m0">I know my</label><select id="m0" name="mode"><option value="start">start date</option><option value="race">race date</option></select><label for="m1">Date</label><input id="m1" name="date" type="date" value="${next}"><p class="small soft" style="margin-top:6px">18 weeks, Monday to Sunday. Race day is the last Sunday.</p><div class="two"><div><label for="m2">Units</label><select id="m2" name="unit"><option value="mi" ${m.unit === 'mi' ? 'selected' : ''}>miles</option><option value="km" ${m.unit === 'km' ? 'selected' : ''}>km</option></select></div><div><label for="m3">Goal time</label><select id="m3" name="goal">${['4:30', '4:45', '5:00', '5:30', '6:00'].map(g => `<option ${g === m.goal ? 'selected' : ''}>${g}</option>`).join('')}</select></div></div>`, fd => {
     const d = fd.get('date'); if (!d) return 'Pick a date.'; const start = fd.get('mode') === 'race' ? C.add(C.monday(d), -17 * 7) : C.monday(d);
     Object.assign(m, { start, unit: fd.get('unit'), goal: fd.get('goal') }); touch('marathon'); ui.week = null; close(); render(); toast(`Race day: ${long(C.raceDate(start), { month: 'long', day: 'numeric', year: 'numeric' })}`);
   }, m.start ? '<button type="button" class="link bad" data-a="mclear">Take plan off calendar</button>' : '');
@@ -237,7 +305,7 @@ const AI = {
   get who() { const w = store.get('arise_ai'); return this.list[w] ? w : 'gemini'; },
   key(w) { return store.get('arise_key_' + (w || this.who)) || (w === 'groq' ? store.get('arise_groq_key') : '') || ''; },
   async ask(prompt, json) {
-    const who = this.who, key = this.key(who); if (!key) throw new Error('Add a free API key in Settings first.');
+    const who = this.who, key = this.key(who); if (!key) throw new Error('Add a free AI key first.');
     const custom = (store.get('arise_model_' + who) || '').trim(), models = [...new Set([custom, ...this.list[who].models].filter(Boolean))]; let last = '';
     for (const model of models) {
       const stop = new AbortController(), t = setTimeout(() => stop.abort(), 90000); let res, data;
@@ -260,7 +328,7 @@ const AI = {
 };
 const context = () => {
   const load = C.typicalLoad(S), m = S.marathon, w = C.planWeek(S, today), two = C.summary(S, C.add(today, -14), C.add(today, -1), today);
-  return `Free minutes: ${S.profile.capWeek} on weekdays, ${S.profile.capEnd} on weekend days.\nAlready planned minutes Mon to Sun: ${load.join(', ')}.\nLast 14 days: ${two.clear} days cleared, ${two.open} missed, ${two.done} missions done.\nActive missions:\n${C.live(S.quests).filter(q => !q.archived).map(q => { const r = q.times ? null : C.rate(S, q, today); return `- ${q.name}, ${q.min} min, ${when(q)}${r && r.due ? `, done ${r.did} of ${r.due}` : ''}`; }).join('\n') || '- none'}\n${C.inPlan(S, today) ? `Marathon training week ${w + 1} of 18: ${C.schedule(S).filter(x => x.week === w || x.week === w + 1).map(x => `${DAYS[x.day]} ${x.name}`).join('; ')}.` : m.start > today ? `An 18 week beginner marathon plan starts ${m.start}.` : 'No marathon plan running.'}`;
+  return `Free minutes: ${S.profile.capWeek} on weekdays, ${S.profile.capEnd} on weekend days.\nAlready planned minutes Mon to Sun: ${load.join(', ')}.\nLast 14 days: ${two.clear} days cleared, ${two.open} missed, ${two.done} missions done.\nActive missions:\n${C.live(S.quests).filter(q => !q.archived).map(q => { const r = q.times ? null : C.rate(S, q, today); return `- ${q.name}, ${q.min} min, ${when(q)}${r && r.due ? `, done ${r.did} of ${r.due}` : ''}`; }).join('\n') || '- none'}\n${C.inPlan(S, today) ? `Marathon training week ${w + 1} of 18: ${C.schedule(S).filter(x => x.week === w || x.week === w + 1).map(x => `${DAYS[x.day]} ${x.name}`).join('; ')}.` : m.start > today ? `An 18 week beginner marathon plan starts ${m.start}.` : 'No running plan.'}`;
 };
 const coachPrompt = (goal, track, note) => `You plan realistic habits for one busy adult. Today is ${long(today)}.
 ${context()}
@@ -284,16 +352,16 @@ Reply with JSON only:
 days: 0 is Monday, 6 is Sunday. Use an empty days list when timesPerWeek is set.`;
 const coachForm = () => {
   const gs = C.live(S.goals).filter(g => !g.archived);
-  form('Ask the coach', `<p class="soft">It sees your free time, current missions, recent completion and marathon week. It never sees your journal from here.</p>${AI.key() ? '' : '<div class="note warn" style="margin-top:12px">You need a free API key first. <button type="button" class="link" data-a="settings">Open settings</button></div>'}<label for="c1">For which goal?</label><select id="c1" name="g"><option value="">A new goal</option>${gs.map(g => `<option value="${g.id}">${esc(g.name)}</option>`).join('')}</select><label for="c2">Name the new goal, or say what you need</label><textarea id="c2" name="t" rows="3" maxlength="600" placeholder="For example: finish the related work section by the end of January"></textarea><label for="c3">Track, for a new goal</label><select id="c3" name="track">${Object.entries(C.TRACKS).map(([k, t]) => `<option value="${k}">${t}</option>`).join('')}</select>`, fd => {
-    const g = S.goals[fd.get('g')], t = fd.get('t').trim(); if (!g && !t) return 'Describe the new goal.'; if (!AI.key()) return 'Add a free API key in Settings first.';
-    const track = g ? g.track : fd.get('track'); open('<h2>Planning around your week</h2><p class="soft" style="margin-top:8px">This can take up to a minute.</p><div class="foot"><button class="btn" data-a="close">Cancel</button></div>');
+  form('AI Scout', `<p class="soft">Fits quests to your free time. It never sees your journal here.</p>${AI.key() ? '' : '<div class="note warn" style="margin-top:12px">Needs a free key. <button type="button" class="link" data-a="aikey">Add it</button></div>'}<label for="c1">For which goal?</label><select id="c1" name="g"><option value="">A new goal</option>${gs.map(g => `<option value="${g.id}">${esc(g.name)}</option>`).join('')}</select><label for="c2">What do you want?</label><textarea id="c2" name="t" rows="3" maxlength="600" placeholder="For example: finish the related work section by the end of January"></textarea><label for="c3">Type</label><select id="c3" name="track">${Object.entries(C.TRACKS).map(([k, t]) => `<option value="${k}">${t}</option>`).join('')}</select>`, fd => {
+    const g = S.goals[fd.get('g')], t = fd.get('t').trim(); if (!g && !t) return 'Describe the new goal.'; if (!AI.key()) return 'Add a free AI key first.';
+    const track = g ? g.track : fd.get('track'); open('<h2>Scouting quests</h2><p class="soft" style="margin-top:8px">This can take up to a minute.</p><div class="foot"><button class="btn" data-a="close">Cancel</button></div>');
     const job = ui.job = C.uid();
     AI.ask(coachPrompt(g ? g.name : t, C.TRACKS[track], g ? t : ''), true).then(raw => { if (ui.job !== job || !dlg.open) return; const v = C.vet(raw, S); if (!v.quests.length && !v.milestones.length) throw new Error('The coach had no usable suggestions. Add more detail and try again.'); ui.coach = Object.assign(v, { gid: g && g.id, name: t.slice(0, 80), track }); coachResult(); }).catch(e => { if (ui.job === job && dlg.open) open(`<h2>No plan this time</h2><p class="err" style="margin-top:8px">${esc(e.message)}</p><div class="foot"><button class="btn go" data-a="coach">Try again</button><button class="btn" data-a="close">Close</button></div>`); });
   }, '', 'Get suggestions');
 };
 const coachResult = () => {
   const v = ui.coach;
-  form('Suggested plan', `<p class="soft">Keep only what you would do on an average day.</p>${v.quests.map((q, i) => q.skip ? `<p class="small soft" style="margin-top:12px">${esc(q.name)}. ${esc(q.note)}</p>` : `<label class="chk"><input type="checkbox" name="q" value="${i}" checked><span><b>${esc(q.name)}</b><br><span class="small soft">${q.min} min, ${when(q)}. ${esc(q.why)}${q.floorName ? ` Minimum: ${esc(q.floorName)}.` : ''} ${esc(q.note)}</span></span></label>`).join('')}${v.milestones.length ? `<h3 style="margin-top:20px">Milestones</h3>${v.milestones.map((m, i) => `<label class="chk"><input type="checkbox" name="m" value="${i}" checked><span>${esc(m)}</span></label>`).join('')}` : ''}`, fd => {
+  form('Suggested plan', `<p class="soft">Keep what you would do on an average day.</p>${v.quests.map((q, i) => q.skip ? `<p class="small soft" style="margin-top:12px">${esc(q.name)}. ${esc(q.note)}</p>` : `<label class="chk"><input type="checkbox" name="q" value="${i}" checked><span><b>${esc(q.name)}</b><br><span class="small soft">${q.min} min, ${when(q)}. ${esc(q.why)}${q.floorName ? ` Minimum: ${esc(q.floorName)}.` : ''} ${esc(q.note)}</span></span></label>`).join('')}${v.milestones.length ? `<h3 style="margin-top:20px">Milestones</h3>${v.milestones.map((m, i) => `<label class="chk"><input type="checkbox" name="m" value="${i}" checked><span>${esc(m)}</span></label>`).join('')}` : ''}`, fd => {
     let gid = v.gid; if (!gid) { gid = C.uid(); S.goals[gid] = { id: gid, name: v.name, track: v.track, why: '', due: '', ms: {} }; }
     fd.getAll('m').forEach((i, n) => { S.goals[gid].ms[C.uid() + n] = { text: v.milestones[i], n: Object.keys(S.goals[gid].ms).length, u: now() }; }); touch('goals/' + gid);
     fd.getAll('q').forEach(i => { const q = v.quests[i], id = C.uid() + i; S.quests[id] = { id, goalId: gid, from: today, name: q.name, min: q.min, effort: q.effort, days: q.days, times: q.times, floor: q.floor, floorName: q.floorName, phys: q.phys }; touch('quests/' + id); });
@@ -302,7 +370,7 @@ const coachResult = () => {
 };
 const review = async withText => {
   const mon = C.monday(today), from = C.dow(today) < 2 ? C.add(mon, -7) : mon, w = C.summary(S, from, today, today);
-  ui.busy = true; ui.err = ui.review = ''; render();
+  ui.busy = true; ui.err = ui.review = ''; close(); render();
   let text = ''; if (withText) for (let k = from; k <= today; k = C.add(k, 1)) { const j = S.journal[k]; if (C.wrote(j)) text += `\n${long(k)}: ${[j.text, j.win && 'Win: ' + j.win, j.lesson && 'Change: ' + j.lesson].filter(Boolean).join(' ')}`; }
   try {
     ui.review = await AI.ask(`You are a calm, honest coach. Review this person's week from ${from} to ${today}.\n${context()}\nThis period: ${w.clear} days cleared, ${w.open} missed, ${w.done} missions, minutes by track ${JSON.stringify(w.min)}, distance ${w.dist.toFixed(1)} ${S.marathon.unit}, average mood ${w.mood ? w.mood.toFixed(1) : 'not logged'} of 5, sleep ${w.sleep ? w.sleep.toFixed(1) : 'not logged'} hours.\n${text ? 'Their journal:' + text.slice(0, 8000) : ''}\n\nWrite under 130 words, plain text, no markdown. Say what worked, name one honest pattern in the data, and give one small change for next week. If there is little data, say so and do not guess. Do not diagnose or give medical advice. If the journal shows serious distress, drop the review and gently encourage them to talk to someone they trust or a professional.`);
@@ -310,123 +378,289 @@ const review = async withText => {
   ui.busy = false; render();
 };
 
-/* ---------- cloud sync: private to your Google account ---------- */
+
+/* ---------- sign-in, access and sync ---------- */
 const Cloud = {
-  can: /^https?:$/.test(location.protocol), state: 'off', user: null, dirty: new Set(), ready: false,
+  hosted: /^https?:$/.test(location.protocol), gate: 'in', role: '', user: null, state: 'off', store: false, waiting: 0, people: {}, notify: '', dirty: new Set(), ready: false, offs: [],
   cfg: { apiKey: 'AIzaSyDzvQ0wLtKtRpuo52wAskXql6l2euhyOSY', authDomain: 'arise-458dd.firebaseapp.com', databaseURL: 'https://arise-458dd-default-rtdb.firebaseio.com/', projectId: 'arise-458dd', storageBucket: 'arise-458dd.firebasestorage.app', messagingSenderId: '127998350027', appId: '1:127998350027:web:408ec32bf4c655ab19014e' },
+  start() {
+    if (!this.hosted) return;                                        // your own copy on disk: no sign-in
+    const known = store.get('arise_ok'), signed = store.get('arise_sync');
+    this.gate = known && known === store.get('arise_uid') && S.profile.setup ? 'in' : signed ? 'boot' : 'landing';
+    this.load().catch(() => { if (this.gate === 'boot') { this.gate = 'offline'; render(); } });
+  },
   load() {
-    if (!this.can) return Promise.reject(new Error('Sync works on the web address, not on a file opened from disk.'));
     return this.mods = this.mods || Promise.all(['app', 'auth', 'database'].map(m => import(`https://www.gstatic.com/firebasejs/10.12.0/firebase-${m}.js`))).then(([a, b, d]) => {
       const app = a.initializeApp(this.cfg); this.a = b; this.d = d; this.auth = b.getAuth(app); this.db = d.getDatabase(app);
-      b.onAuthStateChanged(this.auth, u => { this.user = u; if (this.stop) { this.stop(); this.stop = null; } this.ready = false; if (u) this.join(u); else { this.state = 'off'; } });
-    }).catch(e => { this.mods = null; throw new Error('Could not load sync. Check your connection.'); });
+      b.onAuthStateChanged(this.auth, u => { this.offs.forEach(f => f()); this.offs = []; this.ready = false; this.user = u; this.role = ''; if (u) this.enter(u); else if (this.gate !== 'landing') { this.gate = 'landing'; render(); } });
+    }).catch(e => { this.mods = null; throw new Error('Could not load sign-in. Check your connection.'); });
   },
-  async signIn() { try { await this.load(); await this.a.signInWithPopup(this.auth, new this.a.GoogleAuthProvider()); } catch (e) { toast(e.code === 'auth/operation-not-allowed' || e.code === 'auth/configuration-not-found' ? 'Turn on Google sign-in in Firebase first. See README.' : e.code === 'auth/unauthorized-domain' ? 'Add this web address in Firebase first. See README.' : e.code === 'auth/popup-closed-by-user' ? 'Sign-in cancelled.' : e.message); } },
-  async signOut() { store.del('arise_sync'); if (this.auth) await this.a.signOut(this.auth); this.state = 'off'; },
-  async join(u) {
-    const last = store.get('arise_uid');
-    if (last && last !== u.uid) { await this.signOut(); return toast('This browser holds another account\'s data. Export it and reset before switching.'); }
-    store.set('arise_uid', u.uid); store.set('arise_sync', '1'); this.state = 'saving';
-    const ref = this.d.ref(this.db, 'users/' + u.uid);
+  at(p) { return this.d.ref(this.db, p); },
+  async signIn() {
+    if (ui.wait) return; ui.wait = true; render();
+    try { await this.load(); await this.a.signInWithPopup(this.auth, new this.a.GoogleAuthProvider()); }
+    catch (e) { toast({ 'auth/operation-not-allowed': 'Google sign-in is off in Firebase.', 'auth/configuration-not-found': 'Google sign-in is off in Firebase.', 'auth/unauthorized-domain': 'This web address is not allowed in Firebase.', 'auth/popup-closed-by-user': 'Sign-in cancelled.', 'auth/cancelled-popup-request': 'Sign-in cancelled.', 'auth/popup-blocked': 'Allow pop-ups for this site, then try again.' }[e.code] || e.message); }
+    ui.wait = false; render();
+  },
+  async signOut() { persist(); await this.flush(); if (Drive.on() && Drive.live() && store.get('arise_unsaved')) await Drive.sync().catch(() => {}); Drive.forget(); Friends.last = ''; store.del('arise_sync'); store.del('arise_ok'); close(); if (this.auth) await this.a.signOut(this.auth); this.gate = 'landing'; ui.demo = false; render(); },
+  /* Each account gets its own space in this browser. */
+  swap(uid) {
+    const last = store.get('arise_uid'); if (last === uid) return;
+    if (last) { ['arise_drive', 'arise_unsaved', 'arise_saved'].forEach(store.del); Drive.forget(); if (store.get(KEY)) store.set(`${KEY}_${last}`, store.get(KEY)); store.del('arise_v3'); const mine = store.get(`${KEY}_${uid}`); if (mine) store.set(KEY, mine); else store.del(KEY); S = load(KEY); Object.assign(ui, { tab: 'today', open: {}, review: '', redo: false }); ui.set = { step: 0, picks: [], min: 30, pace: 'normal', name: '' }; ui.fr = { list: [], asks: [], err: '', at: 0 }; }
+    store.set('arise_uid', uid);
+  },
+  async enter(u) {
+    store.set('arise_sync', '1'); this.swap(u.uid); if (!ui.set.name) ui.set.name = (u.displayName || '').split(' ')[0];
+    const read = async p => (await this.d.get(this.at(p))).val(), refused = e => /permission|denied/i.test((e && (e.code || '') + e.message) || '');
+    try { this.people = (await read('access')) || {}; this.role = 'owner'; }
+    catch (e) { if (!refused(e)) { if (this.gate !== 'in') { this.gate = 'offline'; render(); } return; } }
+    if (this.role === 'owner') { this.watchPeople(); read('config/notify').then(v => { this.notify = v || ''; }).catch(() => {}); this.let(true); return; }
+    this.offs.push(this.d.onValue(this.at('access/' + u.uid), s => {
+      const r = s.val(); this.role = 'member';
+      if (r && r.status === 'approved') { const fresh = this.gate === 'pending'; this.let(r.cloud === true); if (fresh) { toast('You are in'); } return; }
+      store.del('arise_ok'); this.stopSync(); this.gate = !r ? 'request' : r.status === 'pending' ? 'pending' : 'denied'; close(); render();
+    }, async () => {                                                  // invite rules are not published yet
+      let mine = S.profile.setup; if (!mine) { try { mine = !!(await read('users/' + u.uid + '/profile')); } catch (e) {} }
+      if (mine) { this.role = 'early'; this.let(true); } else { store.del('arise_ok'); this.gate = 'closed'; render(); }
+    }));
+  },
+  let(cloud) { const isNew = this.role === 'member' && !cloud && !S.profile.setup && !this.skip && store.get('arise_drive') !== this.user.uid; this.gate = isNew ? 'drive' : cloud && !S.profile.setup ? 'boot' : 'in'; store.set('arise_ok', this.user.uid); this.store = cloud; Drive.init(); setTimeout(() => { Friends.load(); Friends.link(); }, 600); if (cloud && !this.ready) this.join(this.user); if (!cloud) { this.stopSync(); this.state = 'local'; if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {}); } render(); if (this.role === 'owner' && location.hash === '#people') { history.replaceState(null, '', location.pathname); close(); people(); } else tour(); },
+  stopSync() { if (this.stop) { this.stop(); this.stop = null; } this.ready = false; this.store = false; this.dirty.clear(); },
+  watchPeople() { this.offs.push(this.d.onValue(this.at('access'), s => { this.people = s.val() || {}; const n = Object.values(this.people).filter(p => p.status === 'pending').length; if (n > this.waiting) toast('Someone asked to join'); this.waiting = n; render(); if (dlg.open && $('#people')) people(); }, () => {})); },
+  join(u) {
+    if (this.stop) this.stop(); this.state = 'saving'; const ref = this.at('users/' + u.uid);
     this.stop = this.d.onValue(ref, async snap => {
-      const first = !this.ready, remote = snap.val();
-      if (first && !remote && !S.legacy.u) { try { const o = (await this.d.get(this.d.ref(this.db, 'arise/state'))).val(); if (o) { const setup = S.profile.setup; migrated = o; S = C.merge(C.migrate(o, today), S); S.profile.setup = setup; } } catch (e) {} }
-      if (remote) S = C.merge(S, remote);
-      persist(); this.ready = true;
+      const first = !this.ready, remote = snap.val(); if (remote) S = load2(C.merge(S, remote)); if (this.gate === 'boot') this.gate = 'in'; persist(); this.ready = true;
       if (first) { try { await this.d.set(ref, JSON.parse(JSON.stringify(S))); this.state = 'on'; } catch (e) { this.state = 'error'; } } else if (!this.dirty.size) this.state = 'on';
       if (!typing() && !dlg.open) render();
-    }, () => { this.state = 'error'; toast('The cloud refused access. Check the database rules in README.'); });
+    }, () => { this.state = 'error'; if (this.gate === 'boot') { this.gate = 'in'; render(); } });
+    this.offs.push(() => this.stopSync());
   },
-  queue(p) { if (!this.user) return; this.dirty.add(p); this.state = 'saving'; clearTimeout(this.t); this.t = setTimeout(() => this.flush(), 1200); },
+  queue(p) { if (!this.user || !this.store) return; this.dirty.add(p); this.state = 'saving'; clearTimeout(this.t); this.t = setTimeout(() => this.flush(), 1200); },
   async flush() {
     if (!this.ready || !this.dirty.size) return; const ps = [...this.dirty], up = {}; this.dirty.clear();
     ps.forEach(p => { const [a, b] = p.split('/'), r = b ? S[a][b] : S[a]; if (r) up[p] = JSON.parse(JSON.stringify(r)); });
-    try { await this.d.update(this.d.ref(this.db, 'users/' + this.user.uid), up); if (!this.dirty.size) this.state = 'on'; } catch (e) { ps.forEach(p => this.dirty.add(p)); this.state = 'error'; }
+    try { await this.d.update(this.at('users/' + this.user.uid), up); if (!this.dirty.size) this.state = 'on'; } catch (e) { ps.forEach(p => this.dirty.add(p)); this.state = 'error'; }
+  },
+  pushAll() { C.SINGLES.forEach(k => this.queue(k)); C.MAPS.forEach(k => Object.keys(S[k]).forEach(id => this.queue(k + '/' + id))); },
+  async ask(name, note) {
+    const u = this.user; await this.d.set(this.at('access/' + u.uid), { email: u.email, name, note, at: now(), status: 'pending' });
+    try { const url = (await this.d.get(this.at('config/notify'))).val(); if (url && /^https:\/\/script\.google\.com\//.test(url)) await fetch(url, { method: 'POST', mode: 'no-cors', headers: { 'Content-Type': 'text/plain' }, body: JSON.stringify({ token: await u.getIdToken(), name, note }) }); } catch (e) {}   // the request is saved even if the email fails
   }
 };
-if (Cloud.can && store.get('arise_sync')) Cloud.load().catch(() => {});
+const load2 = s => { if (s.profile.setup && !s.profile.ui) { s.rewards = Object.assign({}, OLD_REWARDS, s.rewards, { u: now() }); s.profile.ui = 5; s.profile.tour = 'new'; } return s; };
 
-const settings = () => {
-  if (Cloud.can) Cloud.load().catch(() => {});
-  const w = AI.who, p = S.profile;
-  form('Settings', `<label for="s1">Name</label><input id="s1" name="name" maxlength="30" value="${esc(p.name)}"><div class="two"><div><label for="s2">Weekday minutes</label><input id="s2" name="capWeek" type="number" min="15" max="600" value="${p.capWeek}"></div><div><label for="s3">Weekend minutes</label><input id="s3" name="capEnd" type="number" min="15" max="600" value="${p.capEnd}"></div></div><label class="chk"><input type="checkbox" name="virtues" ${p.virtues ? 'checked' : ''}><span>Ask about the four Stoic virtues in the journal</span></label>
-  <h3 style="margin-top:26px">AI coach</h3><label for="s4">Service</label><select id="s4" name="who">${Object.entries(AI.list).map(([k, v]) => `<option value="${k}" ${k === w ? 'selected' : ''}>${v.name}, ${v.models[0]}</option>`).join('')}</select>
-  ${Object.entries(AI.list).map(([k, v]) => `<label for="k-${k}">${v.name} key (<a href="${v.link}" target="_blank" rel="noopener" style="color:var(--sys)">get one free</a>)</label><input id="k-${k}" name="key_${k}" type="password" autocomplete="off" value="${esc(AI.key(k))}">`).join('')}
-  <label for="s5">Use a different model, optional</label><input id="s5" name="model" value="${esc(store.get('arise_model_' + w))}" placeholder="Model ID"><p class="small soft" style="margin-top:6px">Keys stay in this browser. They are never synced or included in backups. If a model is retired, the coach tries the next one by itself.</p>
-  <h3 style="margin-top:26px">Sync</h3><p class="soft">${!Cloud.can ? 'Open the app from its web address to sync. Opened from disk, it saves in this browser only.' : Cloud.user ? `Signed in as ${esc(Cloud.user.email)}. ${{ on: 'Up to date.', saving: 'Saving.', error: 'Not saving to the cloud. Check the database rules in README.' }[Cloud.state] || ''}` : 'Sign in to use the same data on your phone and laptop.'}</p>${Cloud.can ? `<button type="button" class="btn" style="margin-top:8px" data-a="${Cloud.user ? 'signout' : 'signin'}">${Cloud.user ? 'Sign out' : 'Sign in with Google'}</button>` : ''}
-  <h3 style="margin-top:26px">Your data</h3><div class="row" style="margin-top:8px"><button type="button" class="mini" data-a="export">Export backup</button><button type="button" class="mini" data-a="import">Import backup or plan</button><button type="button" class="link bad" data-a="reset">Erase this browser</button></div>`, fd => {
-    const cw = +fd.get('capWeek'), ce = +fd.get('capEnd'); if (!(cw >= 15 && cw <= 600 && ce >= 15 && ce <= 600)) return 'Minutes must be between 15 and 600.';
-    Object.assign(p, { name: fd.get('name').trim(), capWeek: cw, capEnd: ce, virtues: !!fd.get('virtues') }); touch('profile');
-    store.set('arise_ai', fd.get('who')); Object.keys(AI.list).forEach(k => { const v = fd.get('key_' + k).trim(); v ? store.set('arise_key_' + k, v) : store.del('arise_key_' + k); if (k === 'groq') store.del('arise_groq_key'); }); if (fd.get('who') === w) store.set('arise_model_' + w, fd.get('model').trim());
-    close(); render(); toast('Saved');
-  });
+/* ---------- progress in the person's own Google Drive ----------
+   It lives in a hidden app folder that only this app can open. Google gives a browser about an hour of access per tap,
+   so everything is saved here at once and goes to Drive while access lasts, or on the next tap of the cloud. */
+const Drive = {
+  tok: '', exp: 0, busy: false, file: '',
+  on() { return !!Cloud.user && !Cloud.store && store.get('arise_drive') === Cloud.user.uid; },
+  live() { return !!this.tok && now() < this.exp; },
+  show() { return Cloud.hosted && !!Cloud.user && !Cloud.store && Cloud.role === 'member' && (this.busy || !this.on() || !this.live() && !!store.get('arise_unsaved')); },
+  offer() { return Cloud.role === 'member' && !Cloud.store && !this.on() ? `<button class="banner" style="--c:var(--gold)" data-a="save"><span class="orb">${ic('up')}</span><span class="t"><b>Keep your progress safe</b><small>Connect your Google Drive</small></span>${ic('right')}</button>` : ''; },
+  init() { try { const t = JSON.parse(sessionStorage.getItem('arise_tok') || 'null'); if (t && t.uid === Cloud.user.uid && t.e > now()) { this.tok = t.t; this.exp = t.e; if (this.on()) this.sync().catch(() => {}); } } catch (e) {} },
+  forget() { this.tok = ''; this.exp = 0; this.file = ''; clearTimeout(this.t); try { sessionStorage.removeItem('arise_tok'); } catch (e) {} },
+  async connect() {
+    if (this.busy) return; this.busy = true; render();
+    try {
+      if (!this.live()) {
+        const P = Cloud.a.GoogleAuthProvider, p = new P(); p.addScope('https://www.googleapis.com/auth/drive.appdata'); p.setCustomParameters({ login_hint: Cloud.user.email });
+        const cr = P.credentialFromResult(await Cloud.a.reauthenticateWithPopup(Cloud.user, p)); if (!cr || !cr.accessToken) throw new Error('Google did not give access. Try again.');
+        this.tok = cr.accessToken; this.exp = now() + 55 * 60000; try { sessionStorage.setItem('arise_tok', JSON.stringify({ uid: Cloud.user.uid, t: this.tok, e: this.exp })); } catch (e) {}
+      }
+      const had = S.profile.setup; await this.sync(); store.set('arise_drive', Cloud.user.uid);
+      if (Cloud.gate === 'drive') Cloud.gate = 'in'; persist(); toast(!had && S.profile.setup ? 'Welcome back' : 'Saved to your Google Drive');
+    } catch (e) { toast({ 'auth/popup-closed-by-user': 'Not connected.', 'auth/cancelled-popup-request': 'Not connected.', 'auth/popup-blocked': 'Allow pop-ups for this site, then try again.', 'auth/user-mismatch': 'Pick the same Google account.' }[e.code] || e.message); }
+    this.busy = false; render();
+  },
+  async call(url, opt) {
+    const res = await fetch('https://www.googleapis.com/' + url, Object.assign({ signal: AbortSignal.timeout ? AbortSignal.timeout(30000) : undefined }, opt, { headers: Object.assign({ Authorization: 'Bearer ' + this.tok }, opt && opt.headers) })).catch(() => { throw new Error('Could not reach Google Drive. Your progress is still on this device.'); });
+    if (res.ok) return res; const t = await res.text().catch(() => ''); if (res.status === 401) this.forget();
+    if (/accessNotConfigured|SERVICE_DISABLED/.test(t)) throw new Error('Google Drive is not switched on for this app yet. Tell the owner.');
+    if (res.status === 403 && /insufficient|SCOPE/i.test(t)) { this.forget(); throw new Error('Tick the Google Drive box when Google asks, then it works.'); }
+    throw new Error('Google Drive did not save this time. Your progress is still on this device.');
+  },
+  /* Always reads first and merges, so a second device never overwrites the first. */
+  async sync() {
+    const uid = Cloud.user.uid, mark = store.get('arise_unsaved');
+    if (!this.file) { const l = await (await this.call("drive/v3/files?spaces=appDataFolder&orderBy=createdTime&fields=files(id)&q=" + encodeURIComponent("name='arise.json'"))).json(); this.file = ((l.files || [])[0] || {}).id || ''; }
+    if (this.file) { const there = await (await this.call(`drive/v3/files/${encodeURIComponent(this.file)}?alt=media`, { cache: 'no-store' })).json(); if (!Cloud.user || Cloud.user.uid !== uid) return; S = load2(C.merge(S, there)); }
+    const body = JSON.stringify(S);
+    if (this.file) await this.call(`upload/drive/v3/files/${encodeURIComponent(this.file)}?uploadType=media`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body });
+    else { const b = 'arise' + C.uid(); this.file = (await (await this.call('upload/drive/v3/files?uploadType=multipart&fields=id', { method: 'POST', headers: { 'Content-Type': 'multipart/related; boundary=' + b }, body: `--${b}\r\nContent-Type: application/json\r\n\r\n${JSON.stringify({ name: 'arise.json', parents: ['appDataFolder'] })}\r\n--${b}\r\nContent-Type: application/json\r\n\r\n${body}\r\n--${b}--` })).json()).id; }
+    if (store.get('arise_unsaved') === mark) store.del('arise_unsaved'); store.set('arise_saved', String(now())); clearTimeout(saveT); if (gateOpen()) store.set(KEY, JSON.stringify(S)); if (!typing() && !dlg.open) render();
+  },
+  queue() { if (!Cloud.user || Cloud.store) return; store.set('arise_unsaved', String(now())); if (!this.on() || !this.live()) return; clearTimeout(this.t); this.t = setTimeout(() => this.sync().catch(() => render()), 4000); },
+  now() { if (this.on() && this.live() && store.get('arise_unsaved')) { clearTimeout(this.t); this.sync().catch(() => {}); } }
 };
+
+/* ---------- friends: a small card each, readable only by people you accepted ---------- */
+const Friends = {
+  ok() { return Cloud.hosted && Cloud.user && gateOpen() && S.profile.setup && !!S.profile.code; }, me: () => Cloud.user.uid,
+  get: async p => (await Cloud.d.get(Cloud.at(p))).val(), set: (p, v) => Cloud.d.set(Cloud.at(p), v),
+  fail(e) { ui.fr.err = /permission|denied/i.test((e.code || '') + e.message) ? 'rules' : 'net'; ui.fr.busy = false; render(); },
+  publish() { const id = JSON.stringify(C.card(S, today)); if (id === this.last) return Promise.resolve(); return this.set('profiles/' + this.me(), Object.assign(C.card(S, today), { code: S.profile.code })).then(() => { this.last = id; }); },
+  queue() { if (!this.ok()) return; clearTimeout(this.t); this.t = setTimeout(() => { if (this.ok()) this.publish().catch(() => {}); }, 8000); },
+  async start() {
+    ui.fr.busy = true; ui.fr.err = ''; render(); const abc = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789', r = crypto.getRandomValues(new Uint8Array(8)), code = [...r].map(x => abc[x % 32]).join('');
+    try { await this.set('codes/' + code, this.me()); S.profile.code = code; touch('profile'); await this.publish(); ui.fr.busy = false; await this.load(); this.link(); } catch (e) { this.fail(e); }
+  },
+  async load() {
+    if (!this.ok()) return;
+    try {
+      await this.publish(); const [fr, asks, ch] = await Promise.all(['friends', 'asks', 'cheers'].map(p => this.get(p + '/' + this.me())));
+      ui.fr.list = await Promise.all(Object.keys(fr || {}).map(id => this.get('profiles/' + id).then(v => Object.assign({}, v, { id })).catch(() => ({ id }))));
+      ui.fr.asks = Object.entries(asks || {}).filter(([id]) => !(fr || {})[id]).map(([id, name]) => ({ id, name })); ui.fr.err = ''; ui.fr.at = now();
+      const from = Object.keys(ch || {}); if (from.length) { const n = from.map(id => (ui.fr.list.find(x => x.id === id) || {}).name).filter(Boolean); if (n.length) { toast(`👏 ${n.join(', ')} cheered for you`); } from.forEach(id => this.set(`cheers/${this.me()}/${id}`, null).catch(() => {})); }
+      if (!typing()) render();
+    } catch (e) { this.fail(e); }
+  },
+  async add(code) {
+    const id = await this.get('codes/' + code); if (!id) throw new Error('No one has that code.'); if (id === this.me()) throw new Error('That is your own code.');
+    const known = await this.get('profiles/' + id).then(() => true).catch(() => false);
+    await this.set(`friends/${this.me()}/${id}`, true); if (known) await this.set(`asks/${this.me()}/${id}`, null).catch(() => {}); else await this.set(`asks/${id}/${this.me()}`, (S.profile.name || 'Hunter').slice(0, 30));
+    await this.load(); return known ? 'You are connected' : 'Request sent';
+  },
+  link() { const code = store.get('arise_add'); if (!code || !gateOpen() || !S.profile.setup) return; if (!S.profile.code) { ui.tab = 'friends'; return render(); } store.del('arise_add'); ui.tab = 'friends'; render(); friendForm(code); }
+};
+const friendUrl = () => `${location.origin}${location.pathname}#add=${S.profile.code}`;
+const friendForm = code => form('Add a friend', `${code ? '' : `<p class="soft">Send them your link</p><div class="row"><button type="button" class="btn go" data-a="sharelink">${ic('share')} Share my link</button><b class="code">${esc(S.profile.code)}</b></div>`}<label for="fc">${code ? 'Connect with this code?' : 'Or type their code'}</label><input id="fc" name="c" maxlength="8" autocapitalize="characters" autocomplete="off" value="${esc(code || '')}">`, fd => {
+  const v = fd.get('c').trim().toUpperCase(); if (!/^[A-Z2-9]{8}$/.test(v)) return 'A code has 8 letters and numbers.'; const b = dlg.querySelector('.go:not([type])'); if (b) b.disabled = true;
+  Friends.add(v).then(m => { close(); toast(m); }).catch(e => { const x = $('#ferr'); if (x) x.textContent = /permission/i.test(e.message) ? 'That did not work. The app may need an update from the owner.' : e.message; if (b) b.disabled = false; });
+}, '', 'Connect');
+const hashAdd = () => { const m = location.hash.match(/^#add=([A-Za-z2-9]{8})$/); if (m) { store.set('arise_add', m[1].toUpperCase()); history.replaceState(null, '', location.pathname); return true; } };
+addEventListener('hashchange', () => { if (hashAdd()) Friends.link(); });
+
+/* ---------- people: only the owner can open this, and the database checks it too ---------- */
+const people = () => {
+  const all = Object.entries(Cloud.people).filter(([id]) => id !== (Cloud.user || {}).uid).sort((a, b) => (b[1].at || 0) - (a[1].at || 0)), of = s => all.filter(([, p]) => p.status === s), day = t => new Date(t).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+  const row = ([id, p]) => `<div class="person"><div><b>${esc(p.name || p.email)}</b><small>${esc(p.email)}, ${day(p.at)}</small>${p.note ? `<p>${esc(p.note)}</p>` : ''}</div><div class="row">${p.status === 'approved' ? `<label class="chk"><input type="checkbox" data-cloud="${esc(id)}" ${p.cloud ? 'checked' : ''}><span>Automatic sync, uses your Firebase</span></label><a class="link" href="mailto:${encodeURIComponent(p.email)}?subject=${encodeURIComponent('You are in: ARISE')}&body=${encodeURIComponent('Your access is ready: ' + location.origin + location.pathname)}">Email them</a><button class="link bad" data-a="deny" data-v="${esc(id)}">Remove access</button>` : `<button class="btn go" data-a="approve" data-v="${esc(id)}">Approve</button>${p.status === 'pending' ? `<button class="btn" data-a="deny" data-v="${esc(id)}">Decline</button>` : ''}`}</div></div>`;
+  open(`<div id="people"><h2>People</h2>${all.length ? '' : `<p class="soft">Nobody has asked yet. Share this link:</p><p>${esc(location.origin + location.pathname)}</p>`}${of('pending').length ? `<h3>Waiting</h3>${of('pending').map(row).join('')}` : ''}${of('approved').length ? `<h3>Approved</h3>${of('approved').map(row).join('')}` : ''}${of('denied').length ? `<details class="fold"><summary>Declined</summary>${of('denied').map(row).join('')}</details>` : ''}<div class="foot"><button class="btn" data-a="invites">${Cloud.notify ? 'Email alerts are on' : 'Turn on email alerts'}</button><button class="btn" data-a="drivehelp">Google Drive saving</button><button class="btn" data-a="rules">Database rules</button></div></div>`);
+};
+const tour = () => { if (S.profile.tour === 'new' && gateOpen() && S.profile.setup && !dlg.open) { S.profile.tour = 'seen'; touch('profile', 'rewards'); help('new'); } };
+const rulesSheet = () => open(`<h2>Database rules</h2><p class="soft">Paste these again whenever an update adds a feature, like Friends.</p><ol class="how"><li><button class="chip" data-a="copyrules">Copy my rules</button></li><li><a class="link" href="https://console.firebase.google.com/project/arise-458dd/database/arise-458dd-default-rtdb/rules" target="_blank" rel="noopener">Open Firebase rules</a>, replace everything, press Publish.</li><li>Reload this page.</li></ol>`);
+const driveHelp = () => open(`<h2>Google Drive saving</h2><p class="soft">Do this once, so everyone can save in their own Drive. It is free and uses their storage, not yours.</p><ol class="how"><li><a class="link" href="https://console.cloud.google.com/apis/library/drive.googleapis.com?project=arise-458dd" target="_blank" rel="noopener">Open the Google Drive API</a> and press Enable.</li><li><a class="link" href="https://console.cloud.google.com/auth/audience?project=arise-458dd" target="_blank" rel="noopener">Open Audience</a>. If it says Testing, press Publish app.</li></ol>`);
+let script = '';
+const invites = () => {
+  fetch('notify.gs').then(r => r.ok ? r.text() : '').then(t => { script = t; }).catch(() => {});
+  const early = Cloud.role === 'early', proj = 'https://console.firebase.google.com/project/arise-458dd/database/arise-458dd-default-rtdb/rules';
+  form(early ? 'Open it to others, safely' : 'Email alerts', early ? `<p class="soft">Do this once. After it, nobody gets in without your yes.</p><ol class="how"><li><button type="button" class="chip" data-a="copyrules">Copy my rules</button></li><li><a class="link" href="${proj}" target="_blank" rel="noopener">Open Firebase rules</a>, replace everything, press Publish.</li><li>Reload this page. You will see People in Settings.</li></ol>` : `<ol class="how"><li><button type="button" class="chip" data-a="copyscript">Copy the script</button></li><li><a class="link" href="https://script.google.com/home/projects/create" target="_blank" rel="noopener">Open Google Apps Script</a>, replace everything, save.</li><li>Pick <b>testEmail</b> at the top, press <b>Run</b> and allow it. A test email should reach you.</li><li><b>Deploy</b>, New deployment, type <b>Web app</b>. Execute as <b>Me</b>, access <b>Anyone</b>. Copy the link it gives.</li></ol><label for="nu">Paste the link</label><input id="nu" name="url" type="url" value="${esc(Cloud.notify)}" placeholder="https://script.google.com/macros/s/">`, fd => {
+    if (early) return location.reload(); const v = fd.get('url').trim(); if (v && !/^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/.test(v)) return 'The link should start with https://script.google.com/macros/s/ and end with /exec';
+    Cloud.d.set(Cloud.at('config/notify'), v || null).then(() => { Cloud.notify = v; people(); toast(v ? 'Email alerts are on' : 'Email alerts are off'); }).catch(() => toast('Could not save that.'));
+  }, '', early ? 'I published them, reload' : 'Save');
+};
+const copy = async (t, ok) => { try { await navigator.clipboard.writeText(t); toast(ok); } catch (e) { open(`<h2>Copy this</h2><div class="f"><textarea rows="12" readonly>${esc(t)}</textarea></div>`); } };
+
+/* ---------- settings ---------- */
+const settings = () => {
+  const p = S.profile, m = Cloud.user, where = !Cloud.hosted ? 'Saved in this browser.' : Cloud.store ? { on: 'Synced to your private space.', saving: 'Saving.', error: 'Not syncing. Your data is still safe in this browser.' }[Cloud.state] || 'Connecting.' : Drive.on() ? `Saved to your Google Drive${store.get('arise_saved') ? ' ' + new Date(+store.get('arise_saved')).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : ''}.${store.get('arise_unsaved') ? ' Newer changes are waiting: tap the cloud.' : ''}` : 'Saved only on this device so far.';
+  form('Settings', `<div class="menu">${Cloud.role === 'owner' ? `<button type="button" data-a="people">${ic('people')}<span>People</span>${Cloud.waiting ? `<b class="count">${Cloud.waiting}</b>` : ic('right')}</button>` : ''}${Cloud.role === 'early' ? `<button type="button" data-a="invites">${ic('people')}<span>Let others join</span>${ic('right')}</button>` : ''}<button type="button" data-a="redo">${ic('life')}<span>Pick new goals</span>${ic('right')}</button><button type="button" data-a="help">${ic('help')}<span>How it works</span>${ic('right')}</button><button type="button" data-a="aikey">${ic('research')}<span>AI Scout key</span>${ic('right')}</button><button type="button" data-a="data">${ic('shield')}<span>My data</span>${ic('right')}</button></div>
+  <label for="s1">Name</label><input id="s1" name="name" maxlength="30" value="${esc(p.name)}"><div class="two"><div><label for="s2">Weekday minutes</label><input id="s2" name="capWeek" type="number" inputmode="numeric" min="10" max="600" value="${p.capWeek}"></div><div><label for="s3">Weekend minutes</label><input id="s3" name="capEnd" type="number" inputmode="numeric" min="10" max="600" value="${p.capEnd}"></div></div><p class="soft small">${m ? esc(m.email) + '. ' : ''}${where}</p>`, fd => {
+    const cw = +fd.get('capWeek'), ce = +fd.get('capEnd'); if (!(cw >= 10 && cw <= 600 && ce >= 10 && ce <= 600)) return 'Minutes must be between 10 and 600.';
+    Object.assign(p, { name: fd.get('name').trim(), capWeek: cw, capEnd: ce }); touch('profile'); close(); render(); toast('Saved');
+  }, m ? '<button type="button" class="link" data-a="signout">Sign out</button>' : '');
+};
+const aikey = () => { const w = AI.who; form('AI Scout key', `<p class="soft">Free. It stays in this browser and is never synced. The free tier may use what you send to improve Google's or Groq's products.</p><label for="s4">Service</label><select id="s4" name="who">${Object.entries(AI.list).map(([k, v]) => `<option value="${k}" ${k === w ? 'selected' : ''}>${v.name}, ${v.models[0]}</option>`).join('')}</select>${Object.entries(AI.list).map(([k, v]) => `<label for="k-${k}">${v.name} key, <a class="link" href="${v.link}" target="_blank" rel="noopener">get one</a></label><input id="k-${k}" name="key_${k}" type="password" autocomplete="off" value="${esc(AI.key(k))}">`).join('')}<details class="fold"><summary>Use another model</summary><label for="s5">Model ID</label><input id="s5" name="model" value="${esc(store.get('arise_model_' + w))}"></details>`, fd => { store.set('arise_ai', fd.get('who')); Object.keys(AI.list).forEach(k => { const v = fd.get('key_' + k).trim(); v ? store.set('arise_key_' + k, v) : store.del('arise_key_' + k); if (k === 'groq') store.del('arise_groq_key'); }); if (fd.get('who') === w) store.set('arise_model_' + w, fd.get('model').trim()); close(); toast('Saved'); }); };
+const dataSheet = () => open(`<h2>My data</h2><p>${!Cloud.hosted || !Cloud.store ? Drive.on() ? 'Your quests and journal are on this device and in a hidden folder of your own Google Drive. Only this app, signed in as you, can open it. If you remove ARISE from your Drive settings, Google deletes that folder.' : 'Your quests and journal live only in this browser for now. Clearing it erases them, so connect your Google Drive or keep a backup.' : 'Your quests and journal are in this browser and in a private space tied to your Google account. Other users cannot open it. The owner of the Firebase project could, technically.'}</p><p class="soft">The coach only gets quest names and numbers. Journal text is sent only when you tick the box.</p><div class="menu">${Cloud.role === 'member' && !Cloud.store ? `<button data-a="save"><span>${Drive.on() ? 'Save to Google Drive now' : 'Connect my Google Drive'}</span></button>` : ''}<button data-a="export"><span>Download backup</span></button><button data-a="import"><span>Restore backup or plan</span></button><button data-a="exportmd"><span>Download journal as text</span></button><button class="bad" data-a="reset"><span>Erase this browser</span></button></div>`);
+const help = first => open(`<h2>${first === 'new' ? 'What is new' : 'How it works'}</h2><ul class="howto"><li>${ic('today')}<span><b>Tap a quest</b> when it is done.</span></li><li>${ic('target' in I ? 'target' : 'goals')}<span><b>Fill the ring to the dot.</b> That clears the day.</span></li><li>${ic('more')}<span><b>Bad day?</b> Open the dots and do the tiny version.</span></li><li>${ic('sprout')}<span><b>Missed one?</b> It comes back smaller, then grows with you.</span></li><li>${ic('again')}<span><b>In the mood?</b> Do another round for more XP.</span></li><li>${ic('gift')}<span><b>XP raises your rank.</b> Every rank unlocks a reward you choose.</span></li></ul><button class="btn go wide" data-a="close">Got it</button>`);
+
 const download = (name, text, type) => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type })); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000); };
 const importFile = () => {
   const i = document.createElement('input'); i.type = 'file'; i.accept = '.json,.js,application/json,text/javascript';
   i.onchange = async () => { try {
     const t = await i.files[0].text(); let o = null; try { o = JSON.parse(t); } catch (e) {}
-    if (o && o.v === 4) { S = C.merge(S, o); Cloud.pushAll(); toast('Backup merged'); }
+    if (o && o.v === 4) { S = load2(C.merge(S, o)); Cloud.pushAll(); toast('Backup restored'); }
     else if (o && o.totalXP != null) { S = C.merge(S, C.migrate(o, today)); Cloud.pushAll(); toast('Old data brought in'); }
-    else { S.plan = { json: JSON.stringify(C.parsePlanFile(t)), u: now() }; touch('plan'); toast('Marathon plan ready'); }
+    else { S.plan = { json: JSON.stringify(C.parsePlanFile(t)), u: now() }; touch('plan'); toast('Plan ready'); }
     persist(); close(); render();
-  } catch (e) { toast('That file is not an ARISE backup or marathon plan.'); } };
+  } catch (e) { toast('That file is not an ARISE backup or plan.'); } };
   i.click();
 };
-Cloud.pushAll = () => { C.SINGLES.forEach(k => Cloud.queue(k)); C.MAPS.forEach(k => Object.keys(S[k]).forEach(id => Cloud.queue(k + '/' + id))); };
 
 /* ---------- actions ---------- */
 const setDone = (id, level) => change(() => {
-  const k = ui.day, q = S.quests[id], d = S.days[k] = S.days[k] || { done: {} }, cur = d.done[id];
+  const k = ui.day, q = S.quests[id], d = S.days[k] = S.days[k] || { done: {} }, cur = d.done[id], min = C.minutes(S, q, k);
   if (cur && !cur.off && !level) { d.done[id] = Object.assign({}, cur, { off: true, u: now() }); return; }
-  const xp = C.xpFor(q.min, q.effort), x = level ? Math.max(5, Math.round(xp / 10) * 5) : xp;
-  d.done[id] = { x, m: level ? Math.min(q.floor || 5, q.min) : q.min, l: level || 'full', n: q.name, g: q.goalId, u: now() }; return `${x} XP`;
+  const xp = C.xpFor(min, q.effort), x = level ? Math.max(5, Math.round(xp / 10) * 5) : xp, m = level ? Math.min(q.floor || 5, min) : min;
+  d.done[id] = { x, m, m0: m, l: level || 'full', n: q.name, g: q.goalId, u: now() };
 }, ui.day);
+const entry = k => { k = k || ui.jday; let j = S.journal[k]; if (!j || j.del) j = S.journal[k] = { virtues: {} }; return j; };
+const freshSet = () => ({ step: 0, picks: [], min: Math.min(90, S.profile.capWeek || 30), pace: 'normal', name: S.profile.name || '' });
+const mark = (key, rec) => change(() => { const d = S.days[ui.day] = S.days[ui.day] || { done: {} }, on = d.done[key] && !d.done[key].off; d.done[key] = Object.assign({ l: 'full', m: 0, u: now() }, rec, { off: !!on }); }, ui.day);
 const A = {
-  close, coach: coachForm, settings, import: importFile, msetup: marathonForm,
-  tab: v => { ui.tab = v; ui.err = ''; if (v === 'today') ui.day = today; if (v === 'journal') { ui.jday = today; ui.cal = today.slice(0, 7); } render(); scrollTo(0, 0); },
-  day: v => { ui.day = C.add(ui.day, +v); render(); },
-  tick: v => setDone(v), floor: v => setDone(v, 'min'),
-  one: () => change(() => { const d = S.days[ui.day] = S.days[ui.day] || { done: {} }, on = d.done.one && !d.done.one.off; d.done.one = { x: 20, m: 0, l: 'full', n: (S.journal[C.add(ui.day, -1)] || {}).tomorrow || '', off: !!on, u: now() }; return on ? '' : '20 XP'; }, ui.day),
-  pause: () => change(() => { const d = S.days[ui.day] = S.days[ui.day] || { done: {} }; d.pause = !d.pause; return d.pause ? 'Paused. Your streak is safe.' : 'Resumed'; }, ui.day),
-  tune: (v, b) => { const q = S.quests[v], n = +b.dataset.n; if (n) q.min = n; q.tuned = today; touch('quests/' + v); render(); toast(n ? `Now ${n} minutes` : 'Kept as it is'); },
-  editq: (v, b) => questForm(v, b.dataset.g), editg: v => goalForm(v),
-  delq: v => { S.quests[v].del = true; touch('quests/' + v); close(); render(); toast('Mission removed. Past XP stays.'); },
+  save: () => Drive.connect(), skipdrive: () => { Cloud.skip = true; Cloud.gate = 'in'; render(); }, rules: rulesSheet, drivehelp: driveHelp, aiplan: aiPlan,
+  again: v => { const q = S.quests[v], n = C.nextRound(S, q, ui.day); if (!n) return; if (n.wait) { const el = document.querySelector(`[data-k="${n.wait.id}"]`); if (el) { el.scrollIntoView({ block: 'center', behavior: calm ? 'auto' : 'smooth' }); if (!calm) el.animate([{ transform: 'none' }, { transform: 'scale(1.04)' }, { transform: 'none' }], { duration: 500, delay: 250 }); } return toast('Balance first. The tiny version is enough.'); } change(() => { const d = S.days[ui.day].done[v]; Object.assign(d, { x: d.x + n.xp, m: d.m + n.min, r: n.n, u: now() }); return n.n === 1 ? 'One more done' : 'Great run. That is plenty for today.'; }, ui.day); },
+  rescue: v => { const b = C.board(S, ui.day).rescue, q = S.quests[v]; mark(v, { x: 10, m: b ? b.min : 5, m0: b ? b.min : 5, l: 'min', n: q.name, g: q.goalId }); },
+  side: () => { const s = C.side(S, ui.day); if (s) mark('side', { x: 10, m: s.min, n: s.name, t: s.track }); }, swap: () => { const d = S.days[ui.day] = S.days[ui.day] || { done: {} }; d.swap = (d.swap || 0) + 1; touch('days/' + ui.day); render(); },
+  joinfriends: () => Friends.start(), refriend: () => { ui.fr.err = ''; render(); Friends.load(); }, addfriend: () => friendForm(), sharelink: () => { const url = friendUrl(); if (navigator.share) navigator.share({ title: 'ARISE', text: 'Do daily quests with me', url }).catch(() => {}); else copy(url, 'Link copied'); },
+  accept: v => Friends.set(`friends/${Friends.me()}/${v}`, true).then(() => Friends.set(`asks/${Friends.me()}/${v}`, null)).then(() => Friends.load()).then(() => { fly('', true); toast('You are connected'); }).catch(e => Friends.fail(e)), refuse: v => Friends.set(`asks/${Friends.me()}/${v}`, null).then(() => Friends.load()).catch(e => Friends.fail(e)),
+  cheer: v => { fly('👏'); buzz(15); Friends.set(`cheers/${v}/${Friends.me()}`, now() - 5000).then(() => toast('Cheer sent')).catch(() => toast('They need to accept you first.')); },
+  fmore: v => { const f = ui.fr.list.find(x => x.id === v) || {}; sure(`Remove ${f.name || 'this friend'}? You will stop seeing each other.`, 'Remove', () => { Promise.all([Friends.set(`friends/${Friends.me()}/${v}`, null), Friends.set(`friends/${v}/${Friends.me()}`, null).catch(() => {})]).then(() => Friends.load()); }); },
+  close, coach: coachForm, settings, aikey, data: dataSheet, import: importFile, msetup: marathonForm, people, invites, help: () => help(),
+  signin: () => Cloud.signIn(), signout: () => Cloud.signOut(), retry: () => location.reload(),
+  demo: () => { ui.demo = !ui.demo; render(); if (ui.demo) { fly('+10', true); buzz(20); } },
+  copyrules: () => copy(JSON.stringify(C.rules(Cloud.user.uid), null, 2), 'Rules copied'), copyscript: () => script ? copy(script, 'Script copied') : toast('Still loading. Try again.'),
+  approve: v => Cloud.d.update(Cloud.at('access/' + v), { status: 'approved' }).then(() => toast('Approved')).catch(() => toast('Could not save that.')),
+  deny: v => Cloud.d.update(Cloud.at('access/' + v), { status: 'denied', cloud: false }).then(() => toast('Access is off')).catch(() => toast('Could not save that.')),
+  /* setup */
+  pick: v => { const i = picked(v), p = ui.set.picks; if (i >= 0) p.splice(i, 1); else if (p.length < C.MAX_PICKS) { p.push({ track: v, option: 0, words: '' }); buzz(10); } else return toast('Ten is the most at once'); render(); },
+  which: (v, b) => { ui.set.picks[+v].option = +b.dataset.n; render(); }, opt: (v, b) => { ui.set[v] = v === 'min' ? +b.dataset.n : b.dataset.n; render(); },
+  drop: v => { const q = ui.set.plan.quests[v]; q.off = !q.off; render(); }, back: () => { if (!ui.set.step) { ui.redo = false; } else ui.set.step--; render(); }, redo: () => { ui.set = freshSet(); ui.redo = true; close(); render(); },
+  next: () => {
+    const u = ui.set; if (u.step === 2) u.plan = draft(); ui.err = ''; if (u.step < 3) { u.step++; return render(); }
+    const keep = Object.values(u.plan.quests).filter(q => !q.off); if (!ui.redo) C.firstDay(keep, today); keep.forEach(q => { delete q.off; S.quests[q.id] = q; touch('quests/' + q.id); }); Object.values(u.plan.goals).forEach(g => { if (keep.some(q => q.goalId === g.id)) { S.goals[g.id] = g; touch('goals/' + g.id); } });
+    if (ui.redo) { ui.redo = false; ui.tab = 'goals'; toast('Added'); } else { Object.assign(S.profile, { name: u.name.trim(), capWeek: u.min, capEnd: Math.round(u.min * 1.3 / 5) * 5, setup: true, ui: 5 }); touch('profile'); ui.tab = 'today'; }
+    persist(); render(); fly('', true); Drive.queue(); Friends.link();
+  },
+  /* main */
+  tab: v => { const again = ui.tab === v; ui.tab = v; ui.err = ''; if (v === 'today') ui.day = today; if (v === 'journal') { ui.jday = today; ui.cal = innerWidth >= 900 ? today.slice(0, 7) : ''; } if (v === 'friends' && now() - ui.fr.at > 20000) Friends.load(); render(); if (again) scrollTo({ top: 0, behavior: calm ? 'auto' : 'smooth' }); },
+  goday: v => { ui.day = v; render(); }, tick: v => setDone(v), floor: v => { close(); setDone(v, 'min'); },
+  qmore: v => { const q = S.quests[v], d = ((S.days[ui.day] || {}).done || {})[v], done = d && !d.off, g = S.goals[q.goalId] || {}, r = q.times ? null : C.rate(S, q, today), off = C.diff(ui.day, today) > C.EDIT_DAYS || ui.day > today; const m = C.minutes(S, q, ui.day); open(`<h2>${esc(q.name)}</h2><p class="soft">${esc(g.name || '')}. ${m < q.min ? `${m} min today, normally ${q.min}` : `${q.min} min`}, ${when(q)}${r && r.due > 2 ? `. Done ${r.did} of the last ${r.due}` : ''}.</p><div class="menu">${done || off || q.min <= 5 ? '' : `<button data-a="floor" data-v="${v}">${ic('check')}<span>Do the tiny version<small>${esc(q.floorName || '5 minutes')}</small></span></button>`}<button data-a="editq" data-v="${v}">${ic('gear')}<span>Edit</span></button></div>`); },
+  streak: () => { const s = C.streak(S, today), pd = (S.days[ui.day] || {}).pause; open(`<div class="mid"><div class="flame ${s.run ? 'hot' : ''}">${ic('flame')}</div><h2>${s.run} day streak</h2><p class="soft">Best: ${s.best}</p><div class="shields">${[0, 1].map(i => `<span class="${i < s.shields ? 'on' : ''}">${ic('shield')}</span>`).join('')}</div><p class="soft">Each shield saves one missed day. Earn one every 7 cleared days.</p><button class="btn wide" data-a="pause">${pd ? 'Resume this day' : 'Ill or traveling? Pause this day'}</button></div>`); },
+  one: () => change(() => { const d = S.days[ui.day] = S.days[ui.day] || { done: {} }, on = d.done.one && !d.done.one.off; d.done.one = { x: 20, m: 0, l: 'full', n: (S.journal[C.add(ui.day, -1)] || {}).tomorrow || '', off: !!on, u: now() }; }, ui.day),
+  pause: () => { close(); if (ui.day > today) return; change(() => { const d = S.days[ui.day] = S.days[ui.day] || { done: {} }; d.pause = !d.pause; return d.pause ? 'Paused. Streak is safe.' : 'Resumed'; }, ui.day); },
+  tune: (v, b) => { const q = S.quests[v], n = +b.dataset.n; if (n) q.min = n; q.tuned = today; touch('quests/' + v); render(); toast(n ? `Now ${n} minutes` : 'Kept'); },
+  addgoal: () => open(`<h2>New goal</h2><div class="menu"><button data-a="redo">${ic('life')}<span>Pick from ideas<small>Quests included</small></span></button><button data-a="coach">${ic('research')}<span>Plan it with AI Scout<small>Any goal, fits your week</small></span></button><button data-a="editg">${ic('plus')}<span>Write my own</span></button></div>`),
+  expand: v => { ui.open[v] = !ui.open[v]; render(); }, editq: (v, b) => questForm(v, b.dataset.g), editg: v => goalForm(v),
+  delq: v => { S.quests[v].del = true; touch('quests/' + v); close(); render(); toast('Removed. Your XP stays.'); },
   archg: v => { S.goals[v].archived = !S.goals[v].archived; touch('goals/' + v); close(); render(); },
-  delg: v => sure('Delete this goal and its missions? Past XP stays.', 'Delete goal', () => { S.goals[v].del = true; touch('goals/' + v); C.live(S.quests).filter(q => q.goalId === v).forEach(q => { q.del = true; touch('quests/' + q.id); }); render(); }),
-  addms: v => form('Add milestone', '<label for="x1">What will be true when it is done?</label><input id="x1" name="t" maxlength="100">', fd => { const t = fd.get('t').trim(); if (!t) return 'Describe the milestone.'; const g = S.goals[v]; g.ms[C.uid()] = { text: t, n: Object.keys(g.ms).length, u: now() }; touch('goals/' + v); close(); render(); }),
-  ms: (v, b) => { const id = b.dataset.n, m = S.goals[v].ms[id], key = `ms_${v}_${id}`, was = m.done; change(() => { const k = was || today, d = S.days[k] = S.days[k] || { done: {} }; m.done = was ? '' : today; m.u = now(); d.done[key] = { x: C.MILESTONE_XP, m: 0, ms: true, n: m.text, g: v, off: !!was, u: now() }; touch('goals/' + v); return was ? '' : `Milestone done. ${C.MILESTONE_XP} XP`; }, was || today); },
+  delg: v => sure('Delete this goal and its quests? Your XP stays.', 'Delete', () => { S.goals[v].del = true; touch('goals/' + v); C.live(S.quests).filter(q => q.goalId === v).forEach(q => { q.del = true; touch('quests/' + q.id); }); render(); }),
+  addms: v => form('New milestone', '<label for="x1">What will be true when it is done?</label><input id="x1" name="t" maxlength="100">', fd => { const t = fd.get('t').trim(); if (!t) return 'Describe the milestone.'; const g = S.goals[v]; g.ms[C.uid()] = { text: t, n: Object.keys(g.ms).length, u: now() }; touch('goals/' + v); close(); render(); }),
+  ms: (v, b) => { const id = b.dataset.n, m = S.goals[v].ms[id], key = `ms_${v}_${id}`, was = m.done; change(() => { const k = was || today, d = S.days[k] = S.days[k] || { done: {} }; m.done = was ? '' : today; m.u = now(); d.done[key] = { x: C.MILESTONE_XP, m: 0, ms: true, n: m.text, g: v, off: !!was, u: now() }; touch('goals/' + v); }, was || today); },
   week: v => { ui.week = +v; render(); }, run: v => runForm(v),
   delrun: v => { const r = S.runs[v]; close(); change(() => { r.del = true; touch('runs/' + v); }, r.date, (C.schedule(S).find(x => x.key === v) || {}).date); },
-  move: v => { const x = C.schedule(S).find(s => s.key === v), busy = d => C.schedule(S).filter(s => s.week === x.week && s.day === d && s.key !== v).map(s => s.name).join(', '); form('Move session', `<p class="soft">${esc(x.name)}. Avoid putting two hard days side by side.</p><label for="v1">To</label><select id="v1" name="d">${DAYS.map((d, i) => `<option value="${i}" ${i === x.day ? 'selected' : ''}>${d}${busy(i) ? ` (has ${esc(busy(i))})` : ''}</option>`).join('')}</select>`, fd => { S.marathon.moves[v] = +fd.get('d'); touch('marathon'); close(); render(); const near = C.schedule(S).some(s => s.key !== v && s.load === 'H' && x.load === 'H' && Math.abs(C.diff(s.date, C.add(S.marathon.start, x.week * 7 + +fd.get('d')))) === 1); toast(near ? 'Moved, but that makes two hard days in a row.' : 'Session moved'); }, '', 'Move'); },
+  move: v => { const x = C.schedule(S).find(s => s.key === v), busy = d => C.schedule(S).filter(s => s.week === x.week && s.day === d && s.key !== v).map(s => s.name).join(', '); form('Move session', `<label for="v1">${esc(x.name)}</label><select id="v1" name="d">${DAYS.map((d, i) => `<option value="${i}" ${i === x.day ? 'selected' : ''}>${d}${busy(i) ? ` (has ${esc(busy(i))})` : ''}</option>`).join('')}</select>`, fd => { S.marathon.moves[v] = +fd.get('d'); touch('marathon'); close(); render(); const near = C.schedule(S).some(s => s.key !== v && s.load === 'H' && x.load === 'H' && Math.abs(C.diff(s.date, C.add(S.marathon.start, x.week * 7 + +fd.get('d')))) === 1); toast(near ? 'Moved. That is two hard days in a row.' : 'Moved'); }, '', 'Move'); },
   mclear: () => sure('Take the plan off your calendar? Logged runs stay.', 'Take it off', () => { S.marathon.start = ''; touch('marathon'); render(); }),
-  write: v => { ui.tab = 'journal'; ui.jday = v; ui.cal = v.slice(0, 7); render(); scrollTo(0, 0); },
-  cal: v => { const d = C.parse(ui.cal + '-01'); d.setMonth(d.getMonth() + +v); ui.cal = C.key(d).slice(0, 7); render(); },
-  scale: (v, b) => { const j = entry(); j[v] = +j[v] === +b.dataset.n ? 0 : +b.dataset.n; touch('journal/' + ui.jday); render(); },
-  virtue: v => { const j = entry(); j.virtues[v] = !j.virtues[v]; touch('journal/' + ui.jday); render(); },
-  jdel: () => sure('Delete this entry?', 'Delete entry', () => { S.journal[ui.jday] = { del: true, virtues: {} }; touch('journal/' + ui.jday); render(); }),
-  review: () => review($('#incl') && $('#incl').checked),
-  signin: () => Cloud.signIn(), signout: () => Cloud.signOut().then(() => { close(); render(); }),
+  write: v => { ui.tab = 'journal'; ui.jday = v; if (ui.cal) ui.cal = v.slice(0, 7); render(); scrollTo({ top: 0, behavior: calm ? 'auto' : 'smooth' }); },
+  showcal: () => { ui.cal = ui.cal ? '' : ui.jday.slice(0, 7); ui.find = ''; render(); }, cal: v => { const d = C.parse(ui.cal + '-01'); d.setMonth(d.getMonth() + +v); ui.cal = C.key(d).slice(0, 7); render(); },
+  mood: (v, b) => { const j = entry(v), n = +b.dataset.n; j.mood = +j.mood === n ? 0 : n; touch('journal/' + v); buzz(10); badges(); render(); },
+  scale: (v, b) => { const j = entry(); j[v] = +j[v] === +b.dataset.n ? 0 : +b.dataset.n; touch('journal/' + ui.jday); render(); }, virtue: v => { const j = entry(); j.virtues[v] = !j.virtues[v]; touch('journal/' + ui.jday); render(); },
+  jdel: () => sure('Delete this entry?', 'Delete', () => { S.journal[ui.jday] = { del: true, virtues: {} }; touch('journal/' + ui.jday); render(); }),
+  prize: v => { const star = v[0] === 'S', key = star ? v : C.RANKS[v].rank; form(star ? `Star ${v.slice(1)}` : `Rank ${key}`, `<label for="p1">What will you give yourself?</label><input id="p1" name="t" maxlength="80" value="${esc(star ? S.rewards[key] || '' : reward(v))}">`, fd => { S.rewards[key] = fd.get('t').trim(); touch('rewards'); close(); render(); }); },
+  badge: v => { const a = C.ACH.find(x => x[0] === v); toast(`${a[1]}: ${a[2]}`); },
+  askreview: () => AI.key() ? form('Review my week', '<label class="chk"><input type="checkbox" name="t"><span>Include my journal text. Free AI services may use it to improve their products.</span></label>', fd => { review(!!fd.get('t')); }, '', 'Review') : aikey(),
   export: () => { persist(); download(`arise-backup-${today}.json`, JSON.stringify(S, null, 1), 'application/json'); },
   exportmd: () => download('arise-journal.md', Object.keys(S.journal).filter(k => !S.journal[k].del).sort().map(k => { const j = S.journal[k]; return `## ${long(k, { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })}\n\n${j.mood ? `Mood ${j.mood}/5\n\n` : ''}${[j.text, j.win && 'Win: ' + j.win, j.lesson && 'Do differently: ' + j.lesson, j.tomorrow && 'Tomorrow: ' + j.tomorrow].filter(Boolean).join('\n\n')}\n`; }).join('\n'), 'text/markdown'),
-  reset: () => sure('Erase everything saved in this browser? Export a backup first. Cloud data is not touched.', 'Erase', async () => { await Cloud.signOut().catch(() => {}); clearTimeout(saveT); [KEY, 'arise_v3', 'arise_uid'].forEach(store.del); S = C.fresh(); migrated = null; if (planFile) S.plan = { json: planFile, u: now() }; ui.tab = 'today'; render(); })
+  reset: () => sure(Cloud.store ? 'Erase this browser and sign out? Your synced copy stays.' : Drive.on() ? 'Erase this browser and sign out? The copy in your Google Drive stays.' : 'Erase everything? There is no other copy unless you downloaded a backup.', 'Erase', async () => { Cloud.dirty.clear(); if (Cloud.user) await Cloud.signOut().catch(() => {}); clearTimeout(saveT); [KEY, 'arise_v3', 'arise_uid', 'arise_drive', 'arise_unsaved', 'arise_saved'].forEach(store.del); S = load(KEY); ui.tab = 'today'; ui.set = freshSet(); render(); })
 };
-const entry = () => { let j = S.journal[ui.jday]; if (!j || j.del) j = S.journal[ui.jday] = { virtues: {} }; return j; };
-document.addEventListener('click', e => { const b = e.target.closest('[data-a]'); if (b && !b.disabled && A[b.dataset.a]) A[b.dataset.a](b.dataset.v, b); });
+const badges = () => { const n = C.earned(S, today).filter(id => !S.ach[id]); n.forEach(id => { S.ach[id] = { on: today }; touch('ach/' + id); }); if (n.length) toast(C.ACH.find(a => a[0] === n[0])[1]); };
+document.addEventListener('click', e => { const b = e.target.closest('[data-a]'); if (!b || b.disabled || !A[b.dataset.a]) return; const r = (b.querySelector('.orb') || b).getBoundingClientRect(); spot = { x: r.left + r.width / 2, y: r.top + r.height / 2 }; A[b.dataset.a](b.dataset.v, b); });
 document.addEventListener('input', e => {
   const t = e.target;
-  if (t.dataset.j) { const j = entry(), had = C.wrote(j); j[t.dataset.j] = t.dataset.j === 'sleep' ? Math.min(16, Math.max(0, +t.value || 0)) : t.value; touch('journal/' + ui.jday); $('#jstate').textContent = 'Saved'; if (had !== C.wrote(j)) top(); }
-  else if (t.dataset.r) { S.rewards[t.dataset.r] = t.value; touch('rewards'); }
+  if (t.dataset.j) { const j = entry(); j[t.dataset.j] = t.dataset.j === 'sleep' ? Math.min(16, Math.max(0, +t.value || 0)) : t.value; touch('journal/' + ui.jday); $('#jstate').textContent = 'Saved'; }
   else if (t.id === 'find') { ui.find = t.value; $('#found').innerHTML = results(); }
+  else if (t.dataset.w) { ui.set.picks[+t.dataset.w].words = t.value; $('#next').disabled = !wordsOk(); }
+  else if (t.id === 'nm') ui.set.name = t.value;
 });
-document.addEventListener('change', e => { if (e.target.dataset.j) { const n = C.earned(S, today).filter(id => !S.ach[id]); n.forEach(id => { S.ach[id] = { on: today }; touch('ach/' + id); }); if (n.length) toast('Achievement: ' + C.ACH.find(a => a[0] === n[0])[1]); } });
+document.addEventListener('change', e => { const t = e.target; if (t.dataset.j) badges(); if (t.dataset.cloud) Cloud.d.update(Cloud.at('access/' + t.dataset.cloud), { cloud: t.checked }).catch(() => { t.checked = !t.checked; toast('Could not save that.'); }); });
 document.addEventListener('submit', e => {
-  if (e.target.id !== 'setup') return; e.preventDefault(); const fd = new FormData(e.target), cw = +fd.get('capWeek'), ce = +fd.get('capEnd');
-  if (!(cw >= 15 && cw <= 600 && ce >= 15 && ce <= 600)) { $('#serr').textContent = 'Minutes must be between 15 and 600.'; return; }
-  Object.assign(S.profile, { name: fd.get('name').trim(), capWeek: cw, capEnd: ce, setup: true }); if (fd.get('start')) { S.marathon.start = C.monday(fd.get('start')); touch('marathon'); } fd.getAll('track').forEach(t => C.addStarter(S, t, today, now()));
-  touch('profile'); Cloud.pushAll(); persist(); ui.tab = 'today'; render(); scrollTo(0, 0);
+  if (e.target.id !== 'ask') return; e.preventDefault(); const fd = new FormData(e.target), name = fd.get('name').trim(), note = fd.get('note').trim(), b = e.target.querySelector('.go');
+  if (!name || note.length < 5) { $('#aerr').textContent = 'Add your name and a short note so you can be recognized.'; return; }
+  b.disabled = true; b.textContent = 'Sending'; Cloud.ask(name, note).catch(() => { b.disabled = false; b.textContent = 'Send request'; $('#aerr').textContent = 'That did not send. Try again.'; });
 });
 
-render();
-if (Cloud.can && 'serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+hashAdd(); Cloud.start(); render();
+tour();
+if (Cloud.hosted && 'serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 })();

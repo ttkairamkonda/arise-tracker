@@ -1,37 +1,42 @@
 # ARISE
 
-Daily missions for several goals, an 18 week marathon plan and a journal, run like a game. No build step: open `index.html`, or host the folder on GitHub Pages.
+Turn goals into daily quests. No build step: GitHub Pages serves these files as they are.
 
-## First run
-1. Open the app and answer the setup questions. Data from the old version in the same browser and web address is brought in by itself.
-2. Settings, AI coach: paste a free Google AI Studio key (default model `gemini-helium`) or a Groq key (`openai/gpt-oss-120b`).
-3. Marathon: if the plan is not already loaded, import `marathon-plan.local.js` once.
+## Let others join (once)
+1. Push these files, open the live site and sign in.
+2. **Settings, Let others join** (or **People, Database rules**): copy your rules, paste them in Firebase (Realtime Database, Rules), Publish, reload. Paste them again when an update adds a feature that needs them.
+3. **People, Google Drive saving**: enable the Drive API and check that the app is published, so members can save in their own Drive.
+4. **People, Turn on email alerts**: copy the script into Google Apps Script and paste its link back.
 
-## Turn on private sync (about 5 minutes, once)
-The old version read and wrote one shared database path with no sign-in. This one keeps your data under your own Google account.
+New people sign up with Google and ask to join. You get an email and approve or decline in **Settings, People**.
 
-1. Firebase console, project `arise-458dd`, Authentication, Sign-in method: enable **Google**.
-2. Authentication, Settings, Authorized domains: add the domain you host on, for example `ttkairamkonda.github.io`.
-3. Upload the new files, open the hosted app and sign in from Settings. If your old cloud data is readable, it is copied over now.
-4. Check that your journal and rank are there, then click Export backup.
-5. Realtime Database, Rules: replace everything with `database.rules.json` and publish. **Until you do this, the old data stays as exposed as it is today.**
-6. Realtime Database, Data: delete the old `arise` node.
+## Where data lives
+| Who | Quests and journal | In your Firebase |
+|---|---|---|
+| You | Your browser and your private cloud space | Yes |
+| Approved people | Their browser and a hidden app folder in their own Google Drive | Access record, and a friend card if they use Friends |
+| Approved, with automatic sync switched on by you | Their browser and their private cloud space | Yes |
 
-If step 3 says the cloud refused access, publish the rules first. Your old data then comes from the browser that used the old app.
+- Google gives browser apps about an hour of Drive access per tap. After that, changes stay on the device until the person taps the cloud at the top.
+- A friend card holds name, level, rank, stars, streak, days cleared, weekly XP, last active day and invite code. No goals, quests or journal.
+- `C.rules` in `core.js` makes the database rules. The database enforces them.
+- As the Firebase project owner you could open synced data in the Firebase console. You cannot open anyone's Drive folder.
+- AI keys stay in each person's browser. Journal text goes to the AI only if that person ticks the box.
 
 ## Files
 | File | What it does |
 |---|---|
-| `core.js` | Game rules: XP, streaks, schedule, migration, AI checks |
-| `app.js` | Screens, saving, sync, coach |
-| `style.css`, `index.html` | Look and shell |
-| `sw.js`, `manifest.webmanifest`, `icon.png` | Offline use and Add to Home Screen |
-| `marathon-plan.local.js` | Your paid plan. Ignored by git on purpose; do not upload it to a public repo |
-| `database.rules.json` | Paste into Firebase |
+| `core.js` | Game rules, starter ideas, database rules |
+| `app.js` | Screens, saving, sign-in, sync, AI |
+| `icons.js` | Icons (Lucide, ISC license) |
+| `notify.gs` | Email alert script. Runs in your Google account, not on the site |
+| `marathon-plan.local.js` | Your paid plan. Ignored by git; do not upload or share it |
 | `test.js` | `node test.js` |
 
 ## Rules of the game
-- XP = minutes x effort (light 0.6, steady 1, hard 1.4). It is recomputed from what you logged, so re-ticking earns nothing.
-- Finish 60% of a day's missions to clear its gate and extend the streak. Minimum versions count.
-- One shield covers a missed day. Earn one every 7 cleared days, hold up to 2. Paused days and rest days are neutral. You never lose XP or rank.
-- Missions can be ticked up to 7 days late. The journal has no limit.
+- XP = minutes x effort. 60% of a day's quests clears the day. Tiny versions count.
+- A missed quest is smaller next time and grows back as it gets done. Yesterday's miss can return as a small second chance.
+- Extra rounds: up to two per quest, worth less each time. The second waits for a neglected goal.
+- Side quests come from parts of life the person did not pick, about four days a week.
+- A shield covers one missed day. Earn one every 7 cleared days, up to 2. XP and rank never go down, except when you untick something.
+- After rank S, every 15,000 XP is a star with a new reward. Hours per area become mastery: Starter, Regular, Skilled, Strong, Expert, Master, Legend.
