@@ -10,7 +10,7 @@
       ".read": "auth != null && auth.uid === 'PASTE_YOUR_UID'",
       "$uid": {
         ".read": "auth != null && auth.uid === $uid",
-        ".write": "(auth != null && auth.uid === 'PASTE_YOUR_UID') || (auth != null && auth.uid === $uid && !data.exists() && newData.exists())",
+        ".write": "(auth != null && auth.uid === 'PASTE_YOUR_UID') || (auth != null && auth.uid === $uid && !data.exists() && newData.exists()) || (auth != null && auth.uid === $uid && !newData.exists() && data.child('status').val() !== 'denied')",
         ".validate": "newData.hasChildren(['email', 'status', 'at'])",
         "email": {
           ".validate": "auth.uid === 'PASTE_YOUR_UID' || newData.val() === auth.token.email"
@@ -35,10 +35,81 @@
         }
       }
     },
+    "profiles": {
+      "$uid": {
+        ".read": "(auth != null && auth.uid === $uid) || (auth != null && root.child('friends').child($uid).child(auth.uid).val() === true)",
+        ".write": "(auth != null && auth.uid === $uid && (auth.uid === 'PASTE_YOUR_UID' || root.child('access').child(auth.uid).child('status').val() === 'approved')) || (auth != null && auth.uid === 'PASTE_YOUR_UID' && !newData.exists())",
+        ".validate": "newData.hasChildren(['name', 'level'])",
+        "name": {
+          ".validate": "newData.isString() && newData.val().length <= 30"
+        },
+        "on": {
+          ".validate": "newData.isString() && newData.val().length === 10"
+        },
+        "code": {
+          ".validate": "newData.isString() && newData.val().length === 8"
+        },
+        "level": {
+          ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() < 10000000"
+        },
+        "rank": {
+          ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() < 10000000"
+        },
+        "star": {
+          ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() < 10000000"
+        },
+        "streak": {
+          ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() < 10000000"
+        },
+        "days": {
+          ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() < 10000000"
+        },
+        "xp": {
+          ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() < 10000000"
+        },
+        "$other": {
+          ".validate": false
+        }
+      }
+    },
+    "codes": {
+      "$code": {
+        ".read": "auth != null && (auth.uid === 'PASTE_YOUR_UID' || root.child('access').child(auth.uid).child('status').val() === 'approved')",
+        ".write": "auth != null && (auth.uid === 'PASTE_YOUR_UID' || root.child('access').child(auth.uid).child('status').val() === 'approved') && ((!data.exists() && newData.val() === auth.uid) || (data.val() === auth.uid && !newData.exists()))",
+        ".validate": "$code.matches(/^[A-Z2-9]{8}$/)"
+      }
+    },
+    "friends": {
+      "$uid": {
+        ".read": "auth != null && auth.uid === $uid",
+        "$fid": {
+          ".write": "auth != null && (auth.uid === 'PASTE_YOUR_UID' || root.child('access').child(auth.uid).child('status').val() === 'approved') && (auth.uid === $uid || (auth.uid === $fid && !newData.exists()))",
+          ".validate": "newData.val() === true && $uid !== $fid"
+        }
+      }
+    },
+    "asks": {
+      "$uid": {
+        ".read": "auth != null && auth.uid === $uid",
+        "$fid": {
+          ".write": "auth != null && (auth.uid === 'PASTE_YOUR_UID' || root.child('access').child(auth.uid).child('status').val() === 'approved') && ((auth.uid === $fid && $uid !== $fid) || (auth.uid === $uid && !newData.exists()))",
+          ".validate": "newData.isString() && newData.val().length > 0 && newData.val().length <= 30"
+        }
+      }
+    },
+    "cheers": {
+      "$uid": {
+        ".read": "auth != null && auth.uid === $uid",
+        "$fid": {
+          ".write": "auth != null && (auth.uid === 'PASTE_YOUR_UID' || root.child('access').child(auth.uid).child('status').val() === 'approved') && ((auth.uid === $fid && root.child('friends').child($uid).child(auth.uid).val() === true) || (auth.uid === $uid && !newData.exists()))",
+          ".validate": "newData.isNumber() && newData.val() <= now"
+        }
+      }
+    },
     "users": {
       "$uid": {
         ".read": "auth != null && auth.uid === $uid && (auth.uid === 'PASTE_YOUR_UID' || (root.child('access').child(auth.uid).child('status').val() === 'approved' && root.child('access').child(auth.uid).child('cloud').val() === true))",
-        ".write": "auth != null && auth.uid === $uid && (auth.uid === 'PASTE_YOUR_UID' || (root.child('access').child(auth.uid).child('status').val() === 'approved' && root.child('access').child(auth.uid).child('cloud').val() === true))"
+        ".write": "(auth != null && auth.uid === $uid && (auth.uid === 'PASTE_YOUR_UID' || (root.child('access').child(auth.uid).child('status').val() === 'approved' && root.child('access').child(auth.uid).child('cloud').val() === true))) || (auth != null && auth.uid === $uid && !newData.exists()) || (auth != null && auth.uid === 'PASTE_YOUR_UID' && !newData.exists())"
       }
     }
   }

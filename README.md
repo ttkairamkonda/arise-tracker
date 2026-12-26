@@ -19,6 +19,7 @@ New people sign up with Google and ask to join. You get an email and approve or 
 
 - Google gives browser apps about an hour of Drive access per tap. After that, changes stay on the device until the person taps the cloud at the top.
 - A friend card holds name, level, rank, stars, streak, days cleared, weekly XP, last active day and invite code. No goals, quests or journal.
+- **Deleting:** people use Settings, My data, Delete my account. It clears their device, their Drive folder, their friend card and their record here. You can delete anyone in Settings, People. Another device they used keeps its copy until it is erased there.
 - `C.rules` in `core.js` makes the database rules. The database enforces them.
 - As the Firebase project owner you could open synced data in the Firebase console. You cannot open anyone's Drive folder.
 - AI keys stay in each person's browser. Journal text goes to the AI only if that person ticks the box.
@@ -34,9 +35,11 @@ New people sign up with Google and ask to join. You get an email and approve or 
 | `test.js` | `node test.js` |
 
 ## Rules of the game
-- XP = minutes x effort. 60% of a day's quests clears the day. Tiny versions count.
-- A missed quest is smaller next time and grows back as it gets done. Yesterday's miss can return as a small second chance.
-- Extra rounds: up to two per quest, worth less each time. The second waits for a neglected goal.
-- Side quests come from parts of life the person did not pick, about four days a week.
-- A shield covers one missed day. Earn one every 7 cleared days, up to 2. XP and rank never go down, except when you untick something.
-- After rank S, every 15,000 XP is a star with a new reward. Hours per area become mastery: Starter, Regular, Skilled, Strong, Expert, Master, Legend.
+- A quest is finished when it is **done**, when **time** is spent, or when a **number** is logged. Only time counts toward your free minutes.
+- A session (deep work, study, workout) can hold tasks inside it. They give XP but add no time.
+- Goals have a measure: a total (money), a value (body weight, a lift), a best (longest run), hours a week, times a week, a sleep average or a calm score. Their steps tick themselves.
+- Calm score out of 100: practice 70, sleep 15, movement 15, over the last 14 days.
+- A week is "on plan" at 80% of what was planned. Every Monday the coach reviews it and suggests one small change per goal.
+- 60% of a day's quests clears the day. A missed quest is easier next time and grows back.
+- Coins: day cleared 10, five cleared days in a week 40, goal step 30, level 20, rank or star 150. Spend them in your own reward shop.
+- A shield covers one missed day. After rank S, every 15,000 XP is a star.

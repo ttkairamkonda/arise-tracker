@@ -31,15 +31,18 @@ C.CLEAR = 0.6; C.JOURNAL_XP = 10; C.MILESTONE_XP = 100; C.EDIT_DAYS = 7;
 
 C.fresh = () => ({
   v: 4,
-  profile: { name: '', capWeek: 90, capEnd: 120, setup: false, u: 0 },
+  profile: { name: '', capWeek: 90, capEnd: 120, setup: false, units: { w: 'lb', d: 'mi', c: '$' }, u: 0 },
   marathon: { start: '', unit: 'mi', goal: '5:00', moves: {}, u: 0 },
   legacy: { xp: 0, streak: 0, last: '', u: 0 },
   plan: { json: '', u: 0 },
   rewards: { u: 0 },
-  goals: {}, quests: {}, days: {}, journal: {}, runs: {}, ach: {}
+  goals: {}, quests: {}, days: {}, journal: {}, runs: {}, ach: {}, shop: {}, buys: {}
 });
 C.SINGLES = ['profile', 'marathon', 'legacy', 'plan', 'rewards'];
-C.MAPS = ['goals', 'quests', 'days', 'journal', 'runs', 'ach'];
+C.MAPS = ['goals', 'quests', 'days', 'journal', 'runs', 'ach', 'shop', 'buys'];
+
+/* Quests from before quests had a measure: these are done or not done, time does not matter. */
+const OLD_CHECK = new Set(['Protein with a meal', 'Protein at every meal', 'Lights out by my bedtime', 'Screens off before bed', 'Daylight in the morning', 'No coffee after 2 pm', 'Vegetables with a meal', 'Cook at home', 'Note today\'s spending', 'Move money to savings', 'Write down one win', 'Log what I learned', 'One tailored application', 'Message one person', 'Call or see someone', 'Reset one area', 'Write 150 words of the paper', 'Write 200 words', 'Read one paper, write 3 lines', 'Read one paper, write 3 lines on it', 'Next assignment', 'Work on the next assignment', 'Drink water']);
 
 /* Cloud storage drops empty lists and objects, so every load goes through here. */
 C.normalise = s => {
@@ -48,7 +51,8 @@ C.normalise = s => {
   C.MAPS.forEach(k => { f[k] = Object.assign({}, s[k] || {}); });
   f.marathon.moves = f.marathon.moves || {};
   Object.values(f.goals).forEach(g => { g.ms = g.ms || {}; });
-  Object.values(f.quests).forEach(q => { q.days = Object.values(q.days || []).filter(n => n != null).map(Number); });
+  Object.values(f.quests).forEach(q => { q.days = Object.values(q.days || []).filter(n => n != null).map(Number); if (!q.kind) { q.kind = OLD_CHECK.has(q.name) ? 'check' : 'time'; if (q.kind === 'check') q.min = 0; } });
+  f.profile.units = Object.assign({ w: 'lb', d: 'mi', c: '$' }, f.profile.units);
   Object.values(f.days).forEach(d => { d.done = d.done || {}; });
   Object.values(f.journal).forEach(j => { j.virtues = j.virtues || {}; });
   return f;
@@ -76,6 +80,8 @@ C.merge = (a, b) => {
 
 /* ---------- XP and ranks: always recomputed from the record, so it cannot be farmed or drift ---------- */
 C.xpFor = (min, effort) => Math.max(5, Math.round(min * (C.EFFORT[effort] || 1) / 5) * 5);
+C.CHECK_XP = { light: 5, steady: 10, hard: 20 };
+C.questXP = (q, min) => q.kind === 'check' ? C.CHECK_XP[q.effort] || 10 : q.kind === 'num' ? 10 : C.xpFor(min == null ? q.min : min, q.effort);
 C.live = map => Object.values(map).filter(x => x && !x.del);
 C.doneOn = (s, k) => Object.entries((s.days[k] || {}).done || {}).filter(([, d]) => !d.off).map(([id, d]) => Object.assign({ id }, d));
 C.runsOn = (s, k) => Object.entries(s.runs).filter(([, r]) => !r.del && r.date === k).map(([id, r]) => Object.assign({ id }, r));
@@ -141,7 +147,7 @@ C.inPlan = (s, k) => { const w = C.planWeek(s, k); return !!s.plan.json && w >= 
 /* ---------- quests that bend instead of break ----------
    A missed quest comes back smaller next time and grows back as it gets done. Nothing is stored: it is read from the last two weeks. */
 C.fit = (s, q, k) => {
-  if (q.times || q.min <= 5) return 1;
+  if (q.times || q.parent || q.kind === 'num' || q.kind !== 'check' && q.min <= 5) return 1;
   let f = 1;
   for (let i = 14; i >= 1; i--) {
     const d = C.add(k, -i), day = s.days[d] || {};
@@ -152,22 +158,22 @@ C.fit = (s, q, k) => {
   return f;
 };
 const five = x => Math.max(5, Math.round(x / 5) * 5);
-C.minutes = (s, q, k) => { const f = C.fit(s, q, k); return f < 1 ? Math.min(q.min, five(q.min * f)) : q.min; };
+C.minutes = (s, q, k) => { if (q.kind !== 'time') return 0; const f = C.fit(s, q, k); return f < 1 ? Math.min(q.min, five(q.min * f)) : q.min; };
 
 /* Yesterday's miss gets one small second chance today, unless it is on today's list anyway. */
 C.rescue = (s, k) => {
   const y = C.add(k, -1), day = s.days[y] || {}; if (day.pause || C.inPlan(s, k) && !C.sessionsOn(s, k).length) return null;
-  const dow = C.dow(y), today = C.dow(k), ok = q => !q.archived && !q.times && (q.from || '') <= y && q.days.includes(dow) && !q.days.includes(today) && !(s.goals[q.goalId] || {}).archived && !(s.goals[q.goalId] || {}).del;
+  const dow = C.dow(y), today = C.dow(k), ok = q => !q.archived && !q.times && !q.parent && q.kind === 'time' && (q.from || '') <= y && q.days.includes(dow) && !q.days.includes(today) && !(s.goals[q.goalId] || {}).archived && !(s.goals[q.goalId] || {}).del;
   const did = q => { const d = (day.done || {})[q.id]; return !!d && !d.off; }, miss = C.live(s.quests).filter(q => ok(q) && !did(q));
   return miss.sort((a, b) => a.min - b.min)[0] || null;
 };
 
 /* Doing more of what you like: up to two extra rounds, but the second waits for a neglected goal. */
 C.nextRound = (s, q, k) => {
-  const d = ((s.days[k] || {}).done || {})[q.id]; if (!d || d.off || d.l === 'min' || q.min < 10) return null;    // no second helping of tiny habits
+  const d = ((s.days[k] || {}).done || {})[q.id]; if (!d || d.off || d.l === 'min' || q.kind !== 'time' || q.min < 10) return null;    // no second helping of tiny habits
   const n = d.r || 0; if (n >= 2) return null;
   const min = five((d.m0 || d.m || q.min) * (n ? 1.2 : 1.1) + 2), xp = Math.max(5, Math.round(C.xpFor(min, q.effort) * (n ? 0.5 : 0.8) / 5) * 5);
-  const wait = n ? C.board(s, k).fixed.find(x => !x.done && !x.optional && x.q.goalId !== q.goalId) : null;
+  const wait = n ? C.board(s, k).fixed.find(x => !x.done && !x.optional && x.q.kind !== 'num' && x.q.goalId !== q.goalId) : null;
   return { n: n + 1, min, xp, wait: wait ? wait.q : null };
 };
 
@@ -196,7 +202,9 @@ C.board = (s, k) => {
   const isDone = q => { const d = ((s.days[k] || {}).done || {})[q.id]; return d && !d.off ? d : null; };
   const fixed = [], flex = [];
   qs.forEach(q => {
-    const row = { q, done: isDone(q) }; row.min = row.done ? row.done.m0 || row.done.m || q.min : C.minutes(s, q, k); row.easy = !row.done && row.min < q.min;
+    if (q.parent && s.quests[q.parent] && !s.quests[q.parent].del && !s.quests[q.parent].archived) return;      // lives inside a session
+    const row = { q, done: isDone(q) }; row.min = row.done ? row.done.m0 || row.done.m || 0 : C.minutes(s, q, k); row.easy = !row.done && (q.kind === 'check' ? !!q.floorName && C.fit(s, q, k) < 1 : row.min < q.min);
+    row.inside = qs.filter(x => x.parent === q.id).map(x => ({ q: x, done: isDone(x) }));
     if (q.times) { row.n = C.weekCount(s, q.id, k); if (row.n < q.times || row.done) flex.push(row); return; }
     if (!q.days.includes(dow) && q.also !== k && !row.done) return;      // `also` = one extra date, used for someone's first day
     if (q.phys && (hard || rest)) { row.optional = true; row.why = rest ? 'Rest day in your marathon plan' : 'Hard run today, so this can wait'; }
@@ -241,7 +249,7 @@ C.rate = (s, q, today, span) => {
   }
   return { due, did, full, pct: due ? Math.min(1, did / due) : 0 };
 };
-C.tuning = (s, today) => C.live(s.quests).filter(q => !q.archived && !q.times).map(q => {
+C.tuning = (s, today) => C.live(s.quests).filter(q => !q.archived && !q.times && !q.parent && q.kind === 'time').map(q => {
   const r = C.rate(s, q, today), n5 = x => Math.max(5, Math.round(x / 5) * 5);
   let more = 0; for (let i = 0; i < 14; i++) { const d = ((s.days[C.add(today, -i)] || {}).done || {})[q.id]; if (d && !d.off && d.r) more++; }
   if (more >= 3 && !(q.tuned && C.diff(q.tuned, today) < 7) && q.min < 90) return { q, r, to: Math.max(q.min + 5, n5(q.min * 1.15)), dir: 'love' };
@@ -252,7 +260,7 @@ C.tuning = (s, today) => C.live(s.quests).filter(q => !q.archived && !q.times).m
 }).filter(Boolean);
 
 /* Average planned minutes for one weekday/weekend day, without the marathon plan. */
-C.typicalLoad = s => { const out = [0, 0, 0, 0, 0, 0, 0]; C.live(s.quests).filter(q => !q.archived && !(s.goals[q.goalId] || {}).archived && !(s.goals[q.goalId] || {}).del).forEach(q => { if (q.times) for (let i = 0; i < 7; i++) out[i] += q.min * q.times / 7; else q.days.forEach(d => { out[d] += q.min; }); }); return out.map(Math.round); };
+C.typicalLoad = s => { const out = [0, 0, 0, 0, 0, 0, 0]; C.live(s.quests).filter(q => !q.archived && !q.parent && q.kind !== 'check' && q.kind !== 'num' && !(s.goals[q.goalId] || {}).archived && !(s.goals[q.goalId] || {}).del).forEach(q => { if (q.times) for (let i = 0; i < 7; i++) out[i] += q.min * q.times / 7; else q.days.forEach(d => { out[d] += q.min; }); }); return out.map(Math.round); };
 
 /* Whatever an AI suggests is checked here before you see it. */
 C.vet = (raw, s) => {
@@ -261,17 +269,17 @@ C.vet = (raw, s) => {
   const str = (v, len) => String(v == null ? '' : v).replace(/\s+/g, ' ').trim().slice(0, len);
   const quests = (Array.isArray(raw && raw.missions) ? raw.missions : []).slice(0, 6).map(m => {
     const name = str(m && m.name, 60); if (!name) return null;
-    let min = Math.max(5, Math.round(n(m.minutes, 5, 120, 25) / 5) * 5);
+    const kind = m.measure === 'done' ? 'check' : 'time'; let min = kind === 'check' ? 0 : Math.max(5, Math.round(n(m.minutes, 5, 120, 25) / 5) * 5);
     const times = n(m.timesPerWeek, 0, 7, 0);
     let days = Array.isArray(m.days) ? [...new Set(m.days.map(Number).filter(d => d >= 0 && d < 7))].sort() : [];
     const flex = !days.length; let note = '';
-    if (!flex) {
+    if (!flex && kind === 'time') {
       const room = Math.min(...days.map(d => caps[d] - load[d]));
       if (room < 10) { const fit = days.filter(d => caps[d] - load[d] >= min); if (!fit.length) return { name, skip: true, note: 'Left out: those days are already full.' }; days = fit; note = 'Moved to the days that have room.'; }
       else if (min > room) { min = Math.floor(room / 5) * 5; note = `Shortened to ${min} min to fit your day.`; }
       days.forEach(d => { load[d] += min; });
     }
-    return { name, min, effort: C.EFFORT[m.effort] ? m.effort : 'steady', days: flex ? [] : days, times: flex ? Math.max(1, times || 2) : 0, floor: Math.min(min, n(m.minimumMinutes, 5, 30, 5)), floorName: str(m.minimum, 80), phys: !!m.physical, why: str(m.why, 160), note };
+    return { name, kind, min, effort: C.EFFORT[m.effort] ? m.effort : 'steady', days: flex ? [] : days, times: flex ? Math.max(1, times || 2) : 0, floor: Math.min(min || 5, n(m.minimumMinutes, 5, 30, 5)), floorName: str(m.minimum, 80), phys: !!m.physical, why: str(m.why, 160), note };
   }).filter(Boolean);
   const milestones = (Array.isArray(raw && raw.milestones) ? raw.milestones : []).slice(0, 6).map(x => str(x && x.text || x, 100)).filter(Boolean);
   return { quests, milestones };
@@ -282,7 +290,7 @@ C.summary = (s, from, to, today) => {
   const o = { xp: 0, clear: 0, open: 0, rest: 0, done: 0, dist: 0, runs: 0, min: {}, mood: [], energy: [], sleep: [], entries: 0 };
   for (let k = from; k <= to && k <= today; k = C.add(k, 1)) {
     o.xp += C.dayXP(s, k); const st = C.status(s, k, today); if (!(k === today && st === 'open')) o[st]++;
-    C.doneOn(s, k).forEach(d => { if (d.ms) return; o.done++; const t = d.t || (s.goals[d.g] || {}).track || 'life'; o.min[t] = (o.min[t] || 0) + (d.m || 0); });
+    C.doneOn(s, k).forEach(d => { if (d.ms || d.log) return; o.done++; const t = d.t || (s.goals[d.g] || {}).track || 'life'; o.min[t] = (o.min[t] || 0) + (d.m || 0); });
     C.runsOn(s, k).forEach(r => { o.done++; o.min.marathon = (o.min.marathon || 0) + (r.min || 0); if (r.dist) { o.runs++; o.dist += r.unit === s.marathon.unit ? +r.dist : r.dist * (s.marathon.unit === 'mi' ? 0.6214 : 1.609); } });
     const j = s.journal[k]; if (j && !j.del) { if (C.wrote(j)) o.entries++;['mood', 'energy', 'sleep'].forEach(f => { if (j[f]) o[f].push(+j[f]); }); }
   }
@@ -326,7 +334,7 @@ C.ACH = [
 C.earned = (s, today) => {
   const c = { done: 0, floors: 0, ms: 0, entries: 0, low: 0, runs: 0, far: 0, race: false, more: 0, side: 0, min: {}, st: C.streak(s, today) };
   C.allDates(s).forEach(k => {
-    C.doneOn(s, k).forEach(d => { if (d.ms) { c.ms++; return; } c.done++; c.more += d.r || 0; if (d.id === 'side') c.side++; if (d.l === 'min') c.floors++; const t = d.t || (s.goals[d.g] || {}).track; if (t) c.min[t] = (c.min[t] || 0) + d.m; });
+    C.doneOn(s, k).forEach(d => { if (d.ms) { c.ms++; return; } if (d.log) return; c.done++; c.more += d.r || 0; if (d.id === 'side') c.side++; if (d.l === 'min') c.floors++; const t = d.t || (s.goals[d.g] || {}).track; if (t) c.min[t] = (c.min[t] || 0) + d.m; });
     const j = s.journal[k]; if (C.wrote(j)) { c.entries++; if (j.mood && j.mood <= 2) c.low++; }
   });
   C.live(s.runs).forEach(r => { c.done++; if (r.dist) { c.runs++; c.far = Math.max(c.far, r.unit === 'km' ? r.dist * 0.6214 : +r.dist); } if (r.type === 'race') c.race = true; });
@@ -358,89 +366,176 @@ C.migrate = (old, today) => {
 /* ---------- interests: what a new person can pick, and the quests each choice starts with ----------
    quest: [name, minutes, effort, days or times a week, tiny version, tires the body] */
 const ALL = [0, 1, 2, 3, 4, 5, 6], WK = [0, 1, 2, 3, 4], MWF = [0, 2, 4];
+/* How a quest is measured decides how it is ticked off:
+   T = time (a session), with tasks that happen inside it. K = done or not done. N = a number you log. */
+const T = (name, min, effort, days, tiny, x) => Object.assign({ kind: 'time', name, min, effort, days, tiny }, x), K = (name, effort, days, tiny, x) => Object.assign({ kind: 'check', name, min: 0, effort, days, tiny }, x), N = (name, days, u, what, x) => Object.assign({ kind: 'num', name, min: 0, effort: 'steady', days, unit: u, what }, x);
+/* Goal measures. sum: adds up. last: newest value. best: highest. avg: last 7 days. week: hours or minutes this week. count: times this week. calm: a score from practice, sleep and movement. */
 C.INTERESTS = [
-  ['muscle', 'Build muscle', 'Bench my body weight by June', [
-    ['Full body', ['Train 6 times', 'Add weight or reps to every lift', 'Train 24 times'], [['Strength session', 35, 'hard', [0, 2, 4], 'One set of push ups and squats', 1], ['Protein with a meal', 5, 'light', ALL, 'Protein once today']]],
-    ['At home, no gear', ['Train 6 times', '10 clean push ups', 'Train 24 times'], [['Push ups, squats, planks', 25, 'hard', [0, 2, 4], 'One set of each', 1]]]]],
-  ['weight', 'Lose weight', 'Fit my old jeans again', [
-    ['Move more', ['Walk 7 days', 'Walk 5 km in one go', 'Walk 30 days'], [['Brisk walk', 25, 'steady', ALL, 'Walk around the block'], ['Strength at home', 20, 'hard', [1, 4], 'Ten squats', 1]]],
-    ['Eat better', ['Cook 5 meals', 'Vegetables 14 days', 'A month of home lunches'], [['Vegetables with a meal', 5, 'light', ALL, 'One vegetable today'], ['Cook at home', 30, 'steady', WK, 'Make something simple'], ['Brisk walk', 20, 'steady', MWF, 'Walk around the block']]]]],
+  ['muscle', 'Build muscle', '', [
+    ['By body weight', { k: 'last', u: 'w', what: 'Body weight' }, ['now', 'goal'], [T('Strength session', 40, 'hard', [0, 2, 4], 'One set of push ups and squats', { phys: 1 }), K('Protein with every meal', 'steady', ALL, 'Protein once today'), N('Weigh in', [5], 'w', 'Body weight')]],
+    ['By a lift', { k: 'last', u: 'w', what: 'Bench press' }, ['lift', 'now', 'goal'], [T('Strength session', 40, 'hard', [0, 2, 4], 'One set of push ups and squats', { phys: 1 }), K('Protein with every meal', 'steady', ALL, 'Protein once today'), N('Test your lift', [4], 'w', 'Top set')]]]],
+  ['weight', 'Lose weight', '', [
+    ['Steady', { k: 'last', u: 'w', what: 'Body weight' }, ['now', 'goal'], [T('Brisk walk', 30, 'steady', ALL, 'Walk around the block'), K('Vegetables with two meals', 'steady', ALL, 'One vegetable today'), K('Cook at home', 'steady', [0, 2, 4, 6], 'Make something simple'), N('Weigh in', [5], 'w', 'Body weight')]]]],
   ['fitness', 'Get fit', 'Climb the stairs without losing my breath', [
-    ['More energy', ['Move 7 days', 'Move 30 days'], [['Move until you sweat a little', 20, 'steady', ALL, 'Dance to one song']]],
-    ['Less stiff', ['Stretch 7 days', 'Touch your toes'], [['Mobility routine', 15, 'steady', WK, 'Two stretches']]]]],
-  ['marathon', 'Run', 'Finish a 5K in spring', [
-    ['Start running', ['Run 5 minutes without stopping', 'Run 20 minutes without stopping', 'Finish 5 km'], [['Easy run with walk breaks', 25, 'hard', [1, 3, 5], 'Walk 10 minutes', 1]]],
-    ['Run farther', ['Run 3 times in one week', 'Run 10 km', 'Finish a half marathon'], [['Easy run', 30, 'hard', [1, 3], 'Run one slow kilometer', 1], ['Long easy run', 50, 'hard', [5], 'Half the distance', 1]]]]],
-  ['money', 'Save money', 'Save $2,000 for a trip', [
-    ['Save for something', ['Open a separate savings pot', 'First transfer', 'Four weeks in a row'], [['Note today\'s spending', 5, 'light', ALL, 'Note one purchase'], ['Move money to savings', 5, 'steady', [4], 'Move any amount']]],
-    ['Know where it goes', ['Track one full week', 'Write a simple monthly plan'], [['Note today\'s spending', 5, 'light', ALL, 'Note one purchase'], ['Weekly money check', 20, 'steady', [6], 'Look at one account']]]]],
+    ['Move more', { k: 'week', u: 'min' }, ['words'], [T('Workout or fast walk', 30, 'steady', WK, 'Dance to one song'), K('Take the stairs', 'light', ALL, 'Stairs once')]],
+    ['Get flexible', { k: 'week', u: 'min' }, ['words'], [T('Mobility routine', 15, 'steady', WK, 'Two stretches')]]]],
+  ['marathon', 'Run', '', [
+    ['Go farther', { k: 'best', u: 'd', what: 'Longest run' }, ['dist'], [T('Easy run', 25, 'hard', [1, 3], 'Walk 10 minutes', { phys: 1, unit: 'd', what: 'Distance' }), T('Long easy run', 40, 'hard', [5], 'Half the distance', { phys: 1, unit: 'd', what: 'Distance' })]]]],
+  ['money', 'Save money', 'A trip', [
+    ['Save an amount', { k: 'sum', u: 'c', what: 'Saved' }, ['amount', 'by', 'words'], [N('Move money to savings', [4], 'c', 'Amount', { main: 1 }), K('Note today\'s spending', 'light', ALL, 'Note one purchase'), K('One no-spend day', 'steady', [2], 'Skip one purchase')]]]],
   ['career', 'Career', 'Get a data analyst job', [
-    ['Find a job', ['Update your resume', 'Send 5 applications', 'Get an interview'], [['One tailored application', 40, 'hard', MWF, 'Save one job post'], ['Message one person', 10, 'steady', [1, 3], 'Find one person to message']]],
-    ['Grow at work', ['Ask for feedback', 'Finish one visible project'], [['Focus block, no messages', 40, 'hard', WK, 'Ten focused minutes'], ['Write down one win', 5, 'light', [4], 'One line']]],
-    ['Side project', ['Describe it in one sentence', 'Show a rough version to one person', 'Launch it'], [['Build one small piece', 40, 'hard', [1, 3, 5], 'Fix one tiny thing']]]]],
+    ['Find a job', { k: 'count', what: 'Applications' }, ['words'], [T('Job search session', 45, 'hard', [0, 2, 4], 'Save one job post', { inside: ['Send one tailored application', 'Message one person', 'Improve one line of my resume'] })]],
+    ['Grow at work', { k: 'week', u: 'h' }, ['words'], [T('Focus session, no messages', 50, 'hard', WK, 'Ten focused minutes', { inside: ['Finish the most important task', 'Clear one thing I avoided'] }), K('Write down one win', 'light', [4], 'One line')]],
+    ['Side project', { k: 'week', u: 'h' }, ['words'], [T('Build session', 45, 'hard', [1, 3, 5], 'Fix one tiny thing', { inside: ['Ship one small piece', 'Show it to one person'] })]]]],
   ['study', 'Study', 'Pass my statistics final', [
-    ['Pass an exam', ['List every topic', 'Finish one past paper', 'Score your target on a past paper'], [['Practice questions', 30, 'hard', WK, 'Answer one question'], ['Recall yesterday from memory', 10, 'steady', WK, 'Write three facts']]],
-    ['Keep up with classes', ['Clear one overdue task', 'A full week with nothing late'], [['Review today\'s notes', 20, 'steady', WK, 'Read one page'], ['Next assignment', 40, 'hard', [1, 3], 'Open it and do one step']]],
-    ['New skill', ['Pick one course or book', 'Finish the first module', 'Make something with it'], [['Practice the skill', 25, 'hard', WK, 'Practice for 5 minutes']]]]],
+    ['An exam', { k: 'week', u: 'h' }, ['words', 'by'], [T('Study session', 45, 'hard', WK, 'Answer one question', { inside: ['Do 10 practice questions', 'Recall yesterday from memory', 'Fix one mistake I made'] })]],
+    ['My classes', { k: 'week', u: 'h' }, ['words'], [T('Study session', 45, 'hard', WK, 'Read one page', { inside: ['Review today\'s notes', 'Finish one step of an assignment'] })]],
+    ['A new skill', { k: 'week', u: 'h' }, ['words'], [T('Practice session', 30, 'hard', WK, 'Practice for 5 minutes', { inside: ['Finish one lesson', 'Make something small with it'] })]]]],
   ['research', 'Research', 'Submit my paper to ACL', [
-    ['Finish a paper', ['Write the claim in one sentence', 'Finish the results section', 'Send a full draft for feedback'], [['Write 150 words of the paper', 40, 'hard', WK, 'Write one sentence'], ['Read one paper, write 3 lines', 30, 'steady', [1, 5], 'Read one abstract']]],
-    ['Run experiments', ['Write down the hypothesis', 'Get one baseline running', 'Finish the main result'], [['One experiment step', 45, 'hard', WK, 'Write down the next step'], ['Log what I learned', 5, 'light', WK, 'One line']]],
-    ['Explore a topic', ['Pick five key papers', 'Finish a comparison table', 'Pitch an idea to someone'], [['Read one paper, write 3 lines', 30, 'steady', MWF, 'Read one abstract']]]]],
+    ['A paper', { k: 'week', u: 'h' }, ['words', 'by'], [T('Deep work session', 60, 'hard', WK, 'Open the draft and write one sentence', { inside: ['Read one paper, write 3 lines', 'Write 150 words', 'Fix one figure or table', 'Write down the next step'] })]],
+    ['Experiments', { k: 'week', u: 'h' }, ['words'], [T('Deep work session', 60, 'hard', WK, 'Write down the next step', { inside: ['Run one experiment', 'Log the result and what it means', 'Read one paper, write 3 lines', 'Plan the next run'] })]],
+    ['A new topic', { k: 'week', u: 'h' }, ['words'], [T('Reading session', 45, 'hard', WK, 'Read one abstract', { inside: ['Read one paper, write 3 lines', 'Add it to my comparison table', 'Write one open question'] })]]]],
   ['creative', 'Create', 'Record three songs', [
-    ['Write', ['Write 7 days', 'Finish one piece', 'Share it'], [['Write 200 words', 25, 'hard', WK, 'Write one sentence']]],
-    ['Music', ['Learn one song', 'Play it for someone'], [['Play or practice', 20, 'steady', WK, 'Play one scale']]],
-    ['Draw or design', ['Fill 5 pages', 'Finish one piece you like'], [['Sketch', 20, 'steady', WK, 'One tiny sketch']]],
-    ['Video or photo', ['Shoot 5 short clips', 'Edit one video', 'Share it'], [['Shoot or edit', 25, 'steady', WK, 'Take one photo you like']]]]],
+    ['Write', { k: 'week', u: 'h' }, ['words'], [T('Writing session', 30, 'hard', WK, 'Write one sentence', { inside: ['Write 200 words', 'Edit one page'] })]],
+    ['Music', { k: 'week', u: 'h' }, ['words'], [T('Practice session', 30, 'steady', WK, 'Play one scale', { inside: ['Work on the hard part slowly', 'Record one take'] })]],
+    ['Draw, photo, video', { k: 'week', u: 'h' }, ['words'], [T('Making session', 30, 'steady', WK, 'One tiny sketch', { inside: ['Finish one small piece', 'Share it with someone'] })]]]],
   ['language', 'Language', 'Order food in Spanish', [
-    ['Speak', ['Learn 100 words', 'Talk for 5 minutes', 'Talk for 20 minutes'], [['Speak out loud', 15, 'hard', WK, 'Say three sentences'], ['Review words', 10, 'steady', ALL, 'Five words']]],
-    ['Understand', ['Finish a short story', 'Watch an episode without subtitles'], [['Read or listen', 20, 'steady', WK, 'One paragraph']]]]],
+    ['Speak and understand', { k: 'week', u: 'h' }, ['words'], [T('Language session', 20, 'hard', WK, 'Say three sentences', { inside: ['Speak out loud for 5 minutes', 'Review 10 words', 'Listen to something real'] })]]]],
   ['mind', 'Calm mind', 'Stop taking work stress home', [
-    ['Less stress', ['Pause 7 days', 'Take one screen free evening'], [['Quiet breathing', 10, 'light', ALL, 'Three slow breaths'], ['Time outside', 15, 'light', [2, 5, 6], 'Step outside for a minute']]],
-    ['Read more', ['Finish one book', 'Finish three books'], [['Read a book', 20, 'steady', ALL, 'Read two pages']]],
-    ['Focus better', ['A full week of focus blocks'], [['Phone in another room, one task', 25, 'hard', WK, 'Ten focused minutes']]]]],
-  ['sleep', 'Sleep', 'In bed by 11 on weekdays', [
-    ['On time', ['On time 5 nights', 'On time for two weeks'], [['Screens off before bed', 10, 'steady', [0, 1, 2, 3, 6], 'Phone out of reach'], ['Daylight in the morning', 5, 'light', ALL, 'Open the curtains']]],
-    ['Sleep deeper', ['A calm evening 5 times', 'Same wake time for a week'], [['Slow last half hour', 15, 'light', ALL, 'Dim the lights'], ['No coffee after 2 pm', 5, 'steady', WK, 'Skip one cup']]]]],
+    ['Meditate', { k: 'calm' }, ['words'], [T('Meditate', 10, 'steady', ALL, 'Three slow breaths'), K('Go outside without my phone', 'light', [2, 5, 6], 'Step outside for a minute')]],
+    ['Read and unwind', { k: 'calm' }, ['words'], [T('Read a book', 20, 'steady', ALL, 'Read two pages'), K('One screen free hour', 'steady', [4, 6], 'Ten screen free minutes')]]]],
+  ['sleep', 'Sleep', '', [
+    ['Sleep enough', { k: 'avg', u: 'h', what: 'Hours slept' }, ['hours', 'bed'], [N('Log last night\'s sleep', ALL, 'h', 'Hours slept', { sleep: 1 }), K('In bed by', 'steady', ALL, 'Phone out of reach', { bed: 1 }), K('Phone off before bed', 'steady', ALL, 'Phone face down')]]]],
   ['people', 'Friends and family', 'Call my parents every week', [
-    ['Stay in touch', ['Call three people you miss', 'Plan one get together'], [['Call or see someone', 20, 'light', [2, 6], 'Send one message']]]]],
+    ['Stay in touch', { k: 'count', what: 'Moments' }, ['words'], [K('Call or see someone', 'steady', [2, 6], 'Send one message'), K('Message someone first', 'light', [0, 4], 'Reply to one message')]]]],
   ['home', 'Chores', 'Keep the kitchen clean', [
-    ['Clean home', ['Clear one drawer', 'Finish one room'], [['Reset one area', 10, 'steady', ALL, 'Put away five things']]],
-    ['Cook more', ['Cook 5 meals', 'Learn 3 go to recipes'], [['Cook at home', 35, 'steady', [1, 3, 6], 'Make something simple']]]]]
-].map(([track, title, example, options]) => ({ track, title, example, options: options.map(([name, ms, q]) => ({ name, ms, q })) }));
-C.MAX_PICKS = 10;
+    ['Clean home', { k: 'count', what: 'Chores' }, ['words'], [K('Reset one room', 'steady', ALL, 'Put away five things'), K('Laundry', 'steady', [5], 'Start one load')]]]]
+].map(([track, title, example, options]) => ({ track, title, example, options: options.map(([name, metric, ask, q]) => ({ name, metric, ask, q })) }));
+C.unit = (s, u) => u === 'w' ? s.profile.units.w : u === 'd' ? s.profile.units.d : u === 'c' ? s.profile.units.c : u || '';
+C.say = (s, v, u) => { if (v == null) return ''; const n = (+v).toLocaleString('en-US', { maximumFractionDigits: 1 }), x = C.unit(s, u); return u === 'c' ? x + n : x ? `${n} ${x}` : n; };
+/* A safe pace for body weight: the CDC advises about 1 to 2 lb a week. */
+C.weightCheck = (now, goal, unit) => { const kg = unit === 'kg' ? 1 : 0.4536; if (!(now > 0 && goal > 0)) return ''; if (goal * kg < 45) return 'That target is very low. Please choose it with a doctor.'; if (now > goal && (now - goal) / now > 0.2) return `Start with a nearer target, like ${Math.round(now * 0.9)} ${unit}. You can move it later.`; return ''; };
 
-/* "Save $2,000 for a trip" becomes 500, 1,000 and 2,000. Not used for body weight. */
-C.steps = text => {
-  const m = String(text).match(/([$€£₹]?)\s?(\d[\d,]*(?:\.\d+)?)\s?([a-zA-Z%]*)/); if (!m) return null;
-  const n = Number(m[2].replace(/,/g, '')); if (!(n >= 8 && n <= 1e8) || (n >= 1900 && n <= 2100 && !m[1]) || /^(k|am|pm|st|nd|rd|th|min|mins|minutes|hours?|days?|weeks?|months?|years?)$/i.test(m[3])) return null;
-  const nice = v => { const p = Math.pow(10, Math.max(0, Math.floor(Math.log10(v)) - 1)); return Math.round(v / p) * p; }, unit = m[1] || /^(for|to|in|by|a|an|the|and|or|on|of|per|with|at|from|before|every|each|times?)$/i.test(m[3]) ? '' : m[3], f = v => m[1] + v.toLocaleString('en-US') + (unit ? (unit === '%' ? '' : ' ') + unit : '');
-  return [nice(n / 4), nice(n / 2), n].map(v => 'Reach ' + f(v));
+/* The ladder every goal climbs by itself. Rules are checked against what was logged. */
+C.ladder = (s, m) => {
+  const wk = [{ text: 'First full week on plan', r: { t: 'wk', v: 1 } }, { text: '4 weeks on plan', r: { t: 'wk', v: 4 } }, { text: '12 weeks on plan', r: { t: 'wk', v: 12 } }];
+  if (!m) return wk; const part = p => { const v = m.k === 'last' ? m.now + (m.goal - m.now) * p : m.goal * p, nice = m.u === 'c' ? Math.round(v / 5) * 5 : Math.round(v * 10) / 10; return { text: `Reach ${C.say(s, p === 1 ? m.goal : nice, m.u)}`, r: { t: 'val', v: p === 1 ? m.goal : nice } }; };
+  if (['sum', 'last', 'best'].includes(m.k)) return m.goal && (m.k !== 'last' || m.now) ? [wk[0], part(0.25), part(0.5), part(0.75), part(1)] : wk;
+  if (m.k === 'week') return [wk[0], { text: '10 hours in total', r: { t: 'h', v: 10 } }, wk[1], { text: '25 hours in total', r: { t: 'h', v: 25 } }, { text: '50 hours in total', r: { t: 'h', v: 50 } }, { text: '100 hours in total', r: { t: 'h', v: 100 } }];
+  if (m.k === 'avg') return [{ text: `Average ${m.goal} h for a week`, r: { t: 'val', v: m.goal } }, wk[0], wk[1], wk[2]];
+  if (m.k === 'calm') return [wk[0], { text: 'Calm score 50', r: { t: 'val', v: 50 } }, { text: 'Calm score 75', r: { t: 'val', v: 75 } }, wk[1]];
+  return [{ text: '10 times', r: { t: 'n', v: 10 } }, wk[0], { text: '50 times', r: { t: 'n', v: 50 } }, wk[1], { text: '100 times', r: { t: 'n', v: 100 } }];
 };
 
-/* picks: [{track, option, words}]. Spreads every goal over the week so no day goes past `minutes`.
-   With many goals they take turns: each gets at least one day before any gets a second. */
-C.buildPlan = (picks, minutes, pace, today, u) => {
-  const k = { easy: 0.7, normal: 1, push: 1.25 }[pace] || 1, goals = {}, quests = {}, load = ALL.map(() => 0), items = [];
+/* Everything logged for a goal, oldest first. */
+C.logs = (s, gid) => C.allDates(s).flatMap(k => C.doneOn(s, k).filter(d => d.g === gid && !d.ms).map(d => Object.assign({ k }, d)));
+const MOVE = ['muscle', 'weight', 'fitness', 'marathon'];
+C.week = (s, g, mon) => {
+  const end = C.add(mon, 6), qs = C.live(s.quests).filter(q => q.goalId === g.id && !q.archived && !q.parent), ls = C.logs(s, g.id).filter(l => l.k >= mon && l.k <= end && !l.log && !(s.quests[l.id] || {}).parent);
+  const plan = qs.reduce((t, q) => { if (q.times) return t + q.times; let n = 0; for (let i = 0; i < 7; i++) { const d = C.add(mon, i); if (q.days.includes(i) && d >= (q.from || '') && !(s.days[d] || {}).pause) n++; } return t + n; }, 0);
+  let min = ls.reduce((t, l) => t + (l.m || 0), 0); if (g.track === 'marathon' && qs.length) for (let i = 0; i < 7; i++) min += C.runsOn(s, C.add(mon, i)).reduce((t, r) => t + (r.min || 0), 0);
+  return { plan, did: Math.min(ls.length, plan || ls.length), n: ls.length, min, hit: plan > 0 && ls.length >= plan * 0.8 };
+};
+C.values = (s, g) => { const m = g.metric; if (!m) return []; if (m.k === 'avg') return Object.entries(s.journal).filter(([, j]) => !j.del && +j.sleep > 0).map(([k, j]) => ({ k, v: +j.sleep })).sort((a, b) => a.k < b.k ? -1 : 1); return C.logs(s, g.id).filter(l => l.v != null).map(l => ({ k: l.k, v: +l.v })); };
+C.calm = (s, g, today) => {
+  let due = 0, did = 0, move = 0; const sl = [];
+  for (let i = 0; i < 14; i++) { const k = C.add(today, -i), done = C.doneOn(s, k); C.live(s.quests).forEach(q => { if (q.goalId === g.id && !q.archived && q.days.includes(C.dow(k)) && k >= (q.from || '')) { const d = done.some(x => x.id === q.id); if (i || d) due++; if (d) did++; } }); if (C.runsOn(s, k).length || done.some(d => !d.ms && d.m > 0 && MOVE.includes(d.t || (s.goals[d.g] || {}).track))) move++; const h = +(s.journal[k] || {}).sleep; if (h) sl.push(h); }
+  const sleep = sl.length ? Math.max(0, Math.min(1, (sl.reduce((a, b) => a + b, 0) / sl.length - 4) / 3)) : 0, long = Math.min(1, due / 10);
+  return { score: Math.round(due ? did / due * long * 70 + sleep * 15 + Math.min(1, move / 6) * 15 : sleep * 15 + Math.min(1, move / 6) * 15), practice: Math.round(due ? did / due * long * 70 : 0), sleep: Math.round(sleep * 15), move: Math.round(Math.min(1, move / 6) * 15) };
+};
+/* Where a goal stands right now. */
+C.progress = (s, g, today) => {
+  const m = g.metric, mon = C.monday(today), w = C.week(s, g, mon), prev = C.week(s, g, C.add(mon, -7)), vs = C.values(s, g), o = { w, prev, vs, now: null, goal: m && m.goal, pct: null, text: '' };
+  if (!m) { o.pct = w.plan ? Math.min(1, w.n / w.plan) : 0; o.text = `${w.n} of ${w.plan} this week`; return o; }
+  if (m.k === 'sum') { o.now = (m.now || 0) + vs.reduce((t, x) => t + x.v, 0); o.pct = m.goal ? o.now / m.goal : null; }
+  else if (m.k === 'last') { o.now = vs.length ? vs[vs.length - 1].v : m.now; o.pct = m.goal && m.now && m.goal !== m.now ? (o.now - m.now) / (m.goal - m.now) : null; }
+  else if (m.k === 'best') { const r = g.track === 'marathon' ? C.live(s.runs).map(x => x.dist ? (x.unit === s.profile.units.d ? +x.dist : x.dist * (x.unit === 'km' ? 0.6214 : 1.609)) : 0) : []; o.now = Math.max(m.now || 0, 0, ...vs.map(x => x.v), ...r); o.pct = m.goal ? o.now / m.goal : null; }
+  else if (m.k === 'avg') { const l = vs.filter(x => x.k > C.add(today, -7) && x.k <= today); o.nLogs = l.length; o.now = l.length ? l.reduce((t, x) => t + x.v, 0) / l.length : null; o.pct = o.now == null ? 0 : o.now / m.goal; }
+  else if (m.k === 'week') { const qs = C.live(s.quests).filter(q => q.goalId === g.id && !q.archived && !q.parent && q.kind === 'time'), plan = qs.reduce((t, q) => t + q.min * (q.times || q.days.length), 0), d = m.u === 'h' ? 60 : 1; o.goal = m.goal || Math.round(plan / d * 10) / 10; o.now = Math.round(w.min / d * 10) / 10; o.pct = o.goal ? o.now / o.goal : 0; }
+  else if (m.k === 'calm') { o.calm = C.calm(s, g, today); o.now = o.calm.score; o.goal = m.goal || 75; o.pct = o.now / 100; }
+  else { o.goal = m.goal || w.plan; o.now = w.n; o.pct = o.goal ? w.n / o.goal : 0; }
+  o.pct = o.pct == null ? null : Math.max(0, Math.min(1, o.pct));
+  o.text = m.k === 'calm' ? `Calm score ${o.now}` : o.now == null ? 'Nothing logged yet' : m.k === 'count' ? `${o.now} of ${o.goal} this week` : m.k === 'week' ? `${o.now} of ${C.say(s, o.goal, m.u)} this week` : m.k === 'avg' ? `${C.say(s, Math.round(o.now * 10) / 10, 'h')} average, aiming for ${m.goal}` : o.goal ? `${C.say(s, o.now, m.u)} of ${C.say(s, o.goal, m.u)}` : C.say(s, o.now, m.u);
+  if (m.k === 'last' && o.goal) o.text = `${C.say(s, o.now, m.u)}, aiming for ${C.say(s, o.goal, m.u)}`;
+  return o;
+};
+/* Milestones that have become true. The page marks them; nobody has to tick them. */
+C.reached = (s, today) => C.live(s.goals).filter(g => !g.archived).flatMap(g => {
+  const open = Object.entries(g.ms || {}).filter(([, m]) => !m.del && !m.done && m.r); if (!open.length) return [];
+  const ls = C.logs(s, g.id).filter(l => !l.log), p = C.progress(s, g, today), hours = ls.reduce((t, l) => t + (l.m || 0), 0) / 60; let weeks = 0;
+  if (ls.length && open.some(([, m]) => m.r.t === 'wk')) for (let k = C.monday(ls[0].k); k <= today; k = C.add(k, 7)) if (C.week(s, g, k).hit) weeks++;
+  return open.filter(([, m]) => { const r = m.r; if (r.t === 'wk') return weeks >= r.v; if (r.t === 'h') return hours >= r.v; if (r.t === 'n') return ls.length >= r.v; if (r.t !== 'val' || p.now == null || !g.metric) return false; if (g.metric.k === 'avg') return p.nLogs >= 5 && p.now >= r.v - 0.05; return g.metric.k === 'last' && g.metric.goal < g.metric.now ? p.vs.length > 0 && p.now <= r.v : (g.metric.k !== 'last' || p.vs.length > 0) && p.now >= r.v; }).map(([id, m]) => ({ g: g.id, id, text: m.text }));
+});
+
+/* ---------- the weekly coach: looks at last week, says one honest thing per goal and changes the plan by one small step ---------- */
+C.coach = (s, today) => {
+  const mon = C.monday(today), last = C.add(mon, -7), load = C.typicalLoad(s), cap = d => d > 4 ? s.profile.capEnd : s.profile.capWeek;
+  return C.live(s.goals).filter(g => !g.archived).map(g => {
+    const w = C.week(s, g, last), qs = C.live(s.quests).filter(q => q.goalId === g.id && !q.archived && !q.parent), main = qs.find(q => q.kind === 'time' && !q.times), p = C.progress(s, g, today), m = g.metric; if (!w.plan) return null;
+    const rate = w.n / w.plan, o = { g, w, line: '', act: null };
+    if (m && m.k === 'sum' && m.goal) { const q = qs.find(x => x.kind === 'num'), left = Math.max(0, m.goal - p.now), weeks = m.by && m.by > today ? Math.max(1, Math.ceil(C.diff(today, m.by) / 7)) : 0, each = weeks ? Math.ceil(left / weeks / 5) * 5 : 0; if (!left) o.line = 'Goal reached. Pick the next one.'; else if (each && q && each !== q.def) { o.line = `${C.say(s, left, m.u)} to go. ${C.say(s, each, m.u)} a week gets you there on time.`; o.act = { q: q.id, def: each }; } else o.line = `${C.say(s, left, m.u)} to go.`; return o; }
+    if (m && m.k === 'avg') { const l = C.values(s, g).filter(x => x.k >= last && x.k < mon), a = l.length ? l.reduce((t, x) => t + x.v, 0) / l.length : 0, q = qs.find(x => x.bed); o.line = !a ? 'Log your sleep and I can help more.' : a >= m.goal - 0.25 ? `${a.toFixed(1)} h a night. Keep this bedtime.` : `${a.toFixed(1)} h a night, aiming for ${m.goal}. Try bed 15 minutes earlier.`; if (a && a < m.goal - 0.25 && q) { const [h, n] = q.bed.split(':').map(Number), t = (h * 60 + n - 15 + 1440) % 1440; o.act = { q: q.id, bed: `${pad(Math.floor(t / 60))}:${pad(t % 60)}` }; } return o; }
+    if (m && m.k === 'last' && g.track === 'weight') { const v = C.values(s, g).filter(x => x.k < mon), a = v[v.length - 1], b = [...v].reverse().find(x => a && C.diff(x.k, a.k) >= 5), per = a && b ? (b.v - a.v) / C.diff(b.k, a.k) * 7 : null; if (per != null && per > a.v * 0.01) { o.line = 'That is dropping fast. Eat enough, and slow is what lasts. Check with a doctor if you did not plan it.'; return o; } }
+    if (rate >= 0.9 && main) { const to = main.min + 5, room = main.days.every(d => load[d] + 5 <= cap(d)); o.line = `${w.n} of ${w.plan} done. Strong week.`; if (room && to <= 120) { o.line += ` Add 5 minutes to "${main.name}"?`; o.act = { q: main.id, min: to }; } }
+    else if (rate >= 0.9) o.line = `${w.n} of ${w.plan} done. Strong week, keep it.`;
+    else if (rate >= 0.5) o.line = `${w.n} of ${w.plan} done. Same plan, this week we finish it.`;
+    else if (main && main.days.length > 2) { o.line = `${w.n} of ${w.plan} done. One day less, so it fits your life.`; const miss = main.days.map(d => { let n = 0; for (let i = 1; i < 4; i++) { const x = ((s.days[C.add(C.add(mon, -7 * i), d)] || {}).done || {})[main.id]; if (x && !x.off) n++; } return [n, d]; }).sort((a, b) => a[0] - b[0] || b[1] - a[1])[0][1]; o.act = { q: main.id, days: main.days.filter(d => d !== miss) }; }
+    else if (main && main.min > 10) { o.line = `${w.n} of ${w.plan} done. Shorter sessions this week.`; o.act = { q: main.id, min: Math.max(10, five(main.min * 0.7)) }; }
+    else o.line = `${w.n} of ${w.plan} done. A fresh week starts now.`;
+    if (m && m.k === 'last' && p.now != null && p.vs.length > 1) o.line += ` ${m.what}: ${C.say(s, p.now, m.u)}.`;
+    return o;
+  }).filter(Boolean);
+};
+
+/* ---------- coins: small rewards along the way, spent in a shop you fill yourself ---------- */
+C.COIN = { day: 10, week: 40, ms: 30, level: 20, rank: 150 };
+C.SHOP = [['A fancy coffee', 60], ['Movie night', 120], ['A new book', 200], ['A guilt free lazy day', 300], ['Dinner somewhere nice', 450]];
+C.coins = (s, today) => {
+  const xp = C.totalXP(s); let days = 0, weeks = 0, ms = 0; const wk = {};
+  C.allDates(s).forEach(k => { if (k > today) return; if ((C.doneOn(s, k).length || C.runsOn(s, k).length) && C.status(s, k, today) === 'clear') { days++; const m = C.monday(k); wk[m] = (wk[m] || 0) + 1; } ms += C.doneOn(s, k).filter(d => d.ms).length; });
+  weeks = Object.values(wk).filter(n => n >= 5).length;
+  const got = days * C.COIN.day + weeks * C.COIN.week + ms * C.COIN.ms + (C.level(xp).n - 1) * C.COIN.level + (C.rankIdx(xp) + C.star(xp)) * C.COIN.rank, spent = C.live(s.buys).reduce((t, b) => t + b.c, 0);
+  return { got, spent, have: Math.max(0, got - spent), days, weeks };
+};
+C.MAX_PICKS = 10;
+
+/* picks: [{track, option, words, now, goal, by, bed, lift, measure, unit}]
+   Sessions are spread so no day goes past `minutes`. With many goals they take turns: each gets a day before any gets a second.
+   Things that are just done take no time budget, but no day gets more than four, or three with many goals. */
+C.buildPlan = (picks, minutes, pace, today, u, units) => {
+  const k = { easy: 0.7, normal: 1, push: 1.25 }[pace] || 1, S = { profile: { units: Object.assign({ w: 'lb', d: 'mi', c: '$' }, units) } }, goals = {}, quests = {}, load = ALL.map(() => 0), items = [], num = v => { v = parseFloat(String(v == null ? '' : v).replace(/[, ]/g, '')); return v > 0 && v < 1e9 ? v : null; };
   picks.slice(0, C.MAX_PICKS).forEach((p, pi) => {
-    const it = C.INTERESTS.find(i => i.track === p.track), o = it && it.options[p.option], id = C.uid() + pi, ms = {}, words = String(p.words || '').replace(/\s+/g, ' ').trim().slice(0, 80);
-    const name = words || (o && (it.options.length > 1 ? `${it.title}: ${o.name.toLowerCase()}` : it.title)); if (!name) return;
-    const st = p.track !== 'weight' && C.steps(words);
-    (st || (o ? o.ms : ['Take the first small step', 'Two weeks in a row', 'Show someone'])).forEach((text, n) => { ms['m' + n] = { text, n, u }; });
-    goals[id] = { id, name, track: it ? p.track : 'life', why: words && o ? o.name : '', due: '', ms, u };
-    (o ? o.q : [[words, 20, 'steady', WK, 'Two minutes counts']]).forEach(([qn, min, effort, d, floorName, phys], n) => items.push({ id: C.uid() + pi + n, goalId: id, name: qn, min: Math.min(five(min * k), Math.max(5, Math.floor(minutes * (picks.length > 1 ? 0.6 : 1) / 5) * 5)), effort, want: d, days: [], floorName, phys: !!phys, n }));
+    const it = C.INTERESTS.find(i => i.track === p.track); let o = it && it.options[p.option || 0]; const id = C.uid() + pi, words = String(p.words || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+    if (!it) { if (!words) return; o = { name: '', metric: p.measure === 'num' ? { k: 'sum', u: String(p.unit || '').trim().slice(0, 12), what: 'Total' } : p.measure === 'time' ? { k: 'week', u: 'h' } : { k: 'count', what: 'Times' }, q: [p.measure === 'num' ? N(words, ALL, String(p.unit || '').trim().slice(0, 12), 'How many') : p.measure === 'time' ? T(words, 25, 'steady', WK, 'Two minutes counts') : K(words, 'steady', ALL, 'The smallest step')] }; }
+    const m = o.metric ? Object.assign({}, o.metric) : null; if (m) { if (['last', 'sum', 'best'].includes(m.k)) { const a = num(p.now), b = num(p.goal); if (b) m.goal = b; if (a) m.now = a; if (p.by) m.by = p.by; if (p.lift) m.what = String(p.lift).slice(0, 30); } if (m.k === 'avg') m.goal = Math.min(10, Math.max(6, num(p.goal) || 8)); }
+    const goalText = m && m.goal && ['sum', 'best'].includes(m.k) ? C.say(S, m.goal, m.u) : '';
+    const name = !it ? words : p.track === 'money' && goalText ? `Save ${goalText}${words ? ' for ' + words.replace(/^for /i, '').replace(/^A /, 'a ') : ''}`.slice(0, 80) : p.track === 'marathon' && goalText ? `Run ${goalText} in one go` : m && m.k === 'last' && m.goal ? (p.lift ? `${m.what} ${C.say(S, m.goal, m.u)}` : `${it.title}: ${C.say(S, m.goal, m.u)}`) : p.track === 'sleep' ? `Sleep ${m.goal} hours` : words || (it.options.length > 1 ? `${it.title}: ${o.name.toLowerCase()}` : it.title);
+    const ms = {}; C.ladder(S, m).forEach((x, n) => { ms['m' + n] = Object.assign({ n, u }, x); }); if (it && words && p.track !== 'money') ms.end = { text: words, n: 99, u };
+    goals[id] = { id, name, track: it ? p.track : 'life', why: '', due: p.by || '', metric: m, ms, u };
+    o.q.forEach((q, n) => {
+      const x = { id: C.uid() + pi + n, goalId: id, kind: q.kind, name: q.name, min: 0, effort: q.effort, want: q.days, days: [], floorName: q.tiny || '', phys: !!q.phys, n, inside: q.inside || [] };
+      if (q.kind === 'time') x.min = Math.min(five(q.min * k), Math.max(5, Math.floor(minutes * (picks.length > 1 ? 0.6 : 1) / 5) * 5));
+      if (q.unit != null) { x.unit = q.unit; x.what = q.what; } if (q.sleep) { x.sleep = true; x.def = 7.5; } if (q.bed) { x.bed = /^\d\d:\d\d$/.test(p.bed || '') ? p.bed : '23:00'; }
+      if (q.main && m.goal) { const weeks = p.by && p.by > today ? Math.max(1, Math.ceil(C.diff(today, p.by) / 7)) : 26; x.def = Math.ceil(Math.max(0, m.goal - (m.now || 0)) / weeks / 5) * 5; } if (q.name === 'Test your lift' && p.lift) x.name = `Log your top ${m.what.toLowerCase()}`;
+      items.push(x);
+    });
   });
-  const place = (x, min) => { const free = x.want.filter(d => !x.days.includes(d) && load[d] + min <= minutes); if (!free.length) return false; const gap = d => Math.min(7, ...x.days.map(e => Math.min(Math.abs(d - e), 7 - Math.abs(d - e)))); free.sort((a, b) => load[a] - load[b] || gap(b) - gap(a) || a - b); x.days.push(free[0]); load[free[0]] += min; return true; };
-  [items.filter(x => !x.n), items.filter(x => x.n)].forEach(list => {
-    list.forEach(x => { while (!place(x, x.min) && x.min > 5) x.min -= 5; if (!x.days.length && !x.n) { const d = load.indexOf(Math.min(...load)); if (load[d] + 5 <= minutes) { x.days.push(d); load[d] += 5; } } });
+  const cap = picks.length > 3 ? 3 : 4, cnt = ALL.map(() => 0), place = (x, min) => { const timed = x.kind === 'time', free = x.want.filter(d => !x.days.includes(d) && (timed ? load[d] + min <= minutes : cnt[d] < cap)); if (!free.length) return false; const gap = d => Math.min(7, ...x.days.map(e => Math.min(Math.abs(d - e), 7 - Math.abs(d - e)))), l = timed ? load : cnt; free.sort((a, b) => l[a] - l[b] || gap(b) - gap(a) || a - b); x.days.push(free[0]); if (timed) load[free[0]] += min; else cnt[free[0]]++; return true; };
+  const timed = items.filter(x => x.kind === 'time'), rest = items.filter(x => x.kind !== 'time').sort((a, b) => (a.kind === 'num' ? 0 : 1) - (b.kind === 'num' ? 0 : 1) || a.n - b.n);
+  [timed.filter(x => !x.n), timed.filter(x => x.n), rest].forEach(list => {
+    list.forEach(x => { while (!place(x, x.min) && x.min > 5) x.min -= 5; if (!x.days.length && x.kind === 'time' && !x.n) { const d = load.indexOf(Math.min(...load)); if (load[d] + 5 <= minutes) { x.days.push(d); load[d] += 5; } } });
     for (let round = 0, moved = true; round < 6 && moved; round++) { moved = false; list.forEach(x => { if (x.days.length && x.days.length < x.want.length && place(x, x.min)) moved = true; }); }
   });
-  items.filter(x => x.days.length).forEach(x => { quests[x.id] = { id: x.id, goalId: x.goalId, name: x.name, min: x.min, effort: x.effort, days: x.days.sort(), times: 0, floor: 5, floorName: x.floorName, phys: x.phys, from: today, u }; });
+  items.filter(x => x.days.length).forEach(x => {
+    const { want, n, inside, ...q } = x; quests[x.id] = Object.assign(q, { days: x.days.sort(), times: 0, floor: 5, from: today, u });
+    inside.forEach((name, i) => { const id = x.id + 'i' + i; quests[id] = { id, goalId: x.goalId, parent: x.id, kind: 'check', name, min: 0, effort: 'steady', days: quests[x.id].days.slice(), times: 0, floor: 5, floorName: '', from: today, u }; });
+  });
   return { goals, quests };
 };
 
 /* Joining on a day with nothing planned would be an empty start, so the first quest of each goal also runs today. */
 C.firstDay = (quests, today) => {
-  if (quests.some(q => q.days.includes(C.dow(today)))) return;
+  quests = quests.filter(q => !q.parent && q.kind !== 'num'); if (quests.some(q => q.days.includes(C.dow(today)))) return;
   const seen = {}; quests.forEach(q => { if (!q.times && !seen[q.goalId] && Object.keys(seen).length < 3) { seen[q.goalId] = 1; q.also = today; } });
 };
 
@@ -452,7 +547,7 @@ C.rules = owner => {
     '.read': false, '.write': false,
     config: { '.read': 'auth != null', '.write': own },
     access: { '.read': own, $uid: {
-      '.read': me, '.write': `(${own}) || (${me} && !data.exists() && newData.exists())`, '.validate': "newData.hasChildren(['email', 'status', 'at'])",
+      '.read': me, '.write': `(${own}) || (${me} && !data.exists() && newData.exists()) || (${me} && !newData.exists() && data.child('status').val() !== 'denied')`, '.validate': "newData.hasChildren(['email', 'status', 'at'])",
       email: { '.validate': `${keep} || newData.val() === auth.token.email` },
       name: { '.validate': 'newData.isString() && newData.val().length <= 60' },
       note: { '.validate': 'newData.isString() && newData.val().length <= 300' },
@@ -461,14 +556,14 @@ C.rules = owner => {
       cloud: { '.validate': `${keep} && newData.isBoolean()` },
       $other: { '.validate': false }
     } },
-    profiles: { $uid: { '.read': `(${me}) || (auth != null && root.child('friends').child($uid).child(auth.uid).val() === true)`, '.write': `${me} && ${member}`, '.validate': "newData.hasChildren(['name', 'level'])",
+    profiles: { $uid: { '.read': `(${me}) || (auth != null && root.child('friends').child($uid).child(auth.uid).val() === true)`, '.write': `(${me} && ${member}) || (${own} && !newData.exists())`, '.validate': "newData.hasChildren(['name', 'level'])",
       name: { '.validate': 'newData.isString() && newData.val().length <= 30' }, on: { '.validate': 'newData.isString() && newData.val().length === 10' }, code: { '.validate': 'newData.isString() && newData.val().length === 8' },
       ...Object.fromEntries(['level', 'rank', 'star', 'streak', 'days', 'xp'].map(f => [f, { '.validate': 'newData.isNumber() && newData.val() >= 0 && newData.val() < 10000000' }])), $other: { '.validate': false } } },
-    codes: { $code: { '.read': `auth != null && ${member}`, '.write': `auth != null && ${member} && !data.exists() && newData.val() === auth.uid`, '.validate': '$code.matches(/^[A-Z2-9]{8}$/)' } },
+    codes: { $code: { '.read': `auth != null && ${member}`, '.write': `auth != null && ${member} && ((!data.exists() && newData.val() === auth.uid) || (data.val() === auth.uid && !newData.exists()))`, '.validate': '$code.matches(/^[A-Z2-9]{8}$/)' } },
     friends: { $uid: { '.read': me, $fid: { '.write': `auth != null && ${member} && (auth.uid === $uid || (auth.uid === $fid && !newData.exists()))`, '.validate': "newData.val() === true && $uid !== $fid" } } },
     asks: { $uid: { '.read': me, $fid: { '.write': `auth != null && ${member} && ((auth.uid === $fid && $uid !== $fid) || (auth.uid === $uid && !newData.exists()))`, '.validate': 'newData.isString() && newData.val().length > 0 && newData.val().length <= 30' } } },
     cheers: { $uid: { '.read': me, $fid: { '.write': `auth != null && ${member} && ((auth.uid === $fid && root.child('friends').child($uid).child(auth.uid).val() === true) || (auth.uid === $uid && !newData.exists()))`, '.validate': 'newData.isNumber() && newData.val() <= now' } } },
-    users: { $uid: (x => ({ '.read': x, '.write': x }))(`${me} && (${keep} || (${access}.child('status').val() === 'approved' && ${access}.child('cloud').val() === true))`) }
+    users: { $uid: (x => ({ '.read': x, '.write': `(${x}) || (${me} && !newData.exists()) || (${own} && !newData.exists())` }))(`${me} && (${keep} || (${access}.child('status').val() === 'approved' && ${access}.child('cloud').val() === true))`) }
   } };
 };
 
