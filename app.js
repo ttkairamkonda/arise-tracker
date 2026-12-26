@@ -662,5 +662,9 @@ document.addEventListener('submit', e => {
 
 hashAdd(); Cloud.start(); render();
 tour();
-if (Cloud.hosted && 'serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+if (Cloud.hosted && 'serviceWorker' in navigator) {
+  const had = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(reg => document.addEventListener('visibilitychange', () => { if (!document.hidden) reg.update().catch(() => {}); })).catch(() => {});
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (!had || typing() || dlg.open || ui.redo || !S.profile.setup) return; persist(); location.reload(); });   // an update arrived: show it
+}
 })();
