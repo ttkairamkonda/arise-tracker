@@ -1,0 +1,5 @@
+.DS_Store
+# Paid marathon plan: keep it out of the public repo
+marathon-plan.local.js
+*.pdf
+arise-backup-*.json
