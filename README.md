@@ -34,6 +34,14 @@ New people sign up with Google and ask to join. You get an email and approve or 
 | `marathon-plan.local.js` | Your paid plan. Ignored by git; do not upload or share it |
 | `test.js` | `node test.js` |
 
+## How the week is planned
+- Daily habits (protein, sleep, meditation) are on all seven days. They never rotate.
+- Training is placed fresh each week in `C.training`: runs first, then strength, flexibility, cardio and the long meditation.
+- No strength on a long run day, no leg day the day before one, no two leg days in a row, and one day without runs or weights whenever possible.
+- Four or more strength days split into upper body and legs. Fewer are full body.
+- The marathon plan's own weekly strength slot becomes one of your strength days. Strength drops to 3, 2, then 1 day in the last three weeks.
+- Days a person chooses are kept. Session length bends first, and a day that is still too full is reported.
+
 ## Rules of the game
 - A quest is finished when it is **done**, when **time** is spent, or when a **number** is logged. Only time counts toward your free minutes.
 - A session (deep work, study, workout) can hold tasks inside it. They give XP but add no time.
